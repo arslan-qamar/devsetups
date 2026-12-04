@@ -1,0 +1,74 @@
+---
+- name: Require an explicit release decision before changing the host
+  ansible.builtin.assert:
+    that: microcloud_release_choice_confirmed | default(false) | bool
+    fail_msg: >-
+      Select the OS-compatible stable pair and set microcloud_release_choice_confirmed=true
+      in the reviewed host vars. Newest global stable releases may require an OS upgrade.
+
+- name: Ensure the protected host backup parent directory exists
+  ansible.builtin.file:
+    path: "{{ microcloud_backup_root }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Create a timestamped backup directory before host changes
+  ansible.builtin.tempfile:
+    state: directory
+    path: "{{ microcloud_backup_root }}"
+    prefix: bootstrap-
+  register: microcloud_backup_dir
+
+- name: Save current host network and firewall definitions
+  ansible.builtin.shell: |
+    set -euo pipefail
+    ip -j address show > addresses.json
+    ip -j route show table all > routes.json
+    virsh -c qemu:///system list --all > domains.txt
+    virsh -c qemu:///system net-list --all > networks.txt
+    while IFS= read -r network; do
+      [[ -z "$network" ]] && continue
+      virsh -c qemu:///system net-dumpxml "$network"
+    done < <(virsh -c qemu:///system net-list --all --name) > libvirt-networks.xml
+    nft list ruleset > nftables.txt
+    iptables-save > iptables.txt
+    ip6tables-save > ip6tables.txt
+    tar -czf networkmanager.tar.gz -C /etc/NetworkManager system-connections
+  args:
+    executable: /bin/bash
+    chdir: "{{ microcloud_backup_dir.path }}"
+  changed_when: true
+  when: not ansible_check_mode
+
+- name: Install absent compatible snaps without upgrading existing snaps
+  ansible.builtin.command:
+    argv: [snap, install, "{{ item.item.name }}", "--channel={{ item.item.channel }}", '--cohort=+']
+  loop: "{{ microcloud_snap_inventory.results }}"
+  when: item.rc != 0 and not ansible_check_mode
+  register: microcloud_snap_install
+  changed_when: true
+
+- name: Inspect component refresh holds
+  ansible.builtin.command: snap list
+  register: microcloud_snap_list
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Hold automatic component refreshes outside the coordinated maintenance window
+  ansible.builtin.command:
+    argv: [snap, refresh, --hold=forever, "{{ item }}"]
+  loop: [lxd, microcloud]
+  when:
+    - not ansible_check_mode
+    - microcloud_snap_list.stdout_lines | select('match', '^' ~ item ~ '\s') | select('search', 'held') | list | length == 0
+  changed_when: true
+
+- name: Report next manual stage
+  ansible.builtin.debug:
+    msg: >-
+      Host software bootstrap finished (or previewed in check mode). Configuration backup:
+      {{ microcloud_backup_dir.path | default('not created in check mode') }}.
+      Follow host/microcloud.md before running microcloud init. The disk is untouched;
+      platform networking, the management VM and Wi-Fi-only guest routing remain separate stages.

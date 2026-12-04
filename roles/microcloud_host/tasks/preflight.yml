@@ -1,0 +1,150 @@
+---
+- name: Validate required inputs and supported release pairing
+  ansible.builtin.assert:
+    that:
+      - ansible_distribution == 'Ubuntu'
+      - ansible_distribution_version in ['22.04', '24.04', '26.04']
+      - ansible_architecture == 'x86_64'
+      - microcloud_storage_device is match('^/dev/disk/by-id/')
+      - "'REPLACE' not in microcloud_storage_device"
+      - microcloud_member_interface != microcloud_egress_interface
+      - microcloud_min_available_memory_mib | int >= 8192
+      - microcloud_min_root_available_gib | int >= 1
+      - >-
+        (ansible_distribution_version in ['22.04', '24.04'] and
+         microcloud_channel == '2/stable' and microcloud_lxd_channel == '5.21/stable') or
+        (ansible_distribution_version == '26.04' and
+         microcloud_channel == '3/stable' and microcloud_lxd_channel == '6/stable')
+    fail_msg: >-
+      Review host inputs and the documented OS/release compatibility matrix.
+      This bootstrap does not upgrade Ubuntu or switch installed snap tracks.
+
+- name: Run bundled storage, static addressing and virtualization checks
+  ansible.builtin.command:
+    argv: >-
+      {{ ['bash', playbook_dir ~ '/microcloud-preflight.sh',
+          '--storage-device', microcloud_storage_device,
+          '--member-interface', microcloud_member_interface,
+          '--egress-interface', microcloud_egress_interface] }}
+  register: microcloud_host_preflight
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Display preflight results
+  ansible.builtin.debug:
+    var: microcloud_host_preflight.stdout_lines
+
+- name: Stop on failed preflight
+  ansible.builtin.assert:
+    that: microcloud_host_preflight.rc == 0
+    fail_msg: "{{ microcloud_host_preflight.stderr | default('') }} Resolve the reported failures and rerun."
+
+- name: Verify expected active static addresses and nonoverlapping planned ranges
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ playbook_dir }}/microcloud-network-check.py"
+      - "{{ microcloud_member_interface }}"
+      - "{{ microcloud_member_address }}"
+      - "{{ microcloud_egress_interface }}"
+      - "{{ microcloud_egress_address }}"
+      - "{{ microcloud_management_cidr }}"
+      - "{{ microcloud_workload_cidr }}"
+  changed_when: false
+  check_mode: false
+
+- name: Check available host memory
+  ansible.builtin.command:
+    argv: [awk, '/MemAvailable:/ {print $2}', /proc/meminfo]
+  register: microcloud_mem_available
+  changed_when: false
+  check_mode: false
+
+- name: Check available host root filesystem space
+  ansible.builtin.command: df -B1 --output=avail /
+  register: microcloud_root_available
+  changed_when: false
+  check_mode: false
+
+- name: Require the configured minimum host headroom
+  ansible.builtin.assert:
+    that:
+      - microcloud_mem_available.stdout | int >= (microcloud_min_available_memory_mib | int * 1024)
+      - microcloud_root_available.stdout_lines[-1] | trim | int >= (microcloud_min_root_available_gib | int * 1024 * 1024 * 1024)
+    fail_msg: Insufficient available host memory or root filesystem space.
+
+- name: Inspect installed component snaps
+  ansible.builtin.command:
+    argv: [snap, list, "{{ item.name }}"]
+  loop:
+    - {name: lxd, channel: "{{ microcloud_lxd_channel }}"}
+    - {name: microcloud, channel: "{{ microcloud_channel }}"}
+  register: microcloud_snap_inventory
+  changed_when: false
+  failed_when: >-
+    microcloud_snap_inventory.rc != 0 and
+    'no matching snaps installed' not in microcloud_snap_inventory.stderr
+  check_mode: false
+
+- name: Refuse automatic changes to existing snap tracks
+  ansible.builtin.assert:
+    that:
+      - item.stdout_lines | length > 1
+      - item.stdout_lines[1].split()[3] == item.item.channel
+    fail_msg: "Existing {{ item.item.name }} tracks require explicit adoption/upgrade review."
+  loop: "{{ microcloud_snap_inventory.results }}"
+  when: item.rc == 0
+
+- name: Check for existing LXD database and API socket
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - /var/snap/lxd/common/lxd/database
+    - /var/snap/lxd/common/lxd/unix.socket
+    - /var/lib/lxd
+  register: microcloud_lxd_paths
+
+- name: Refuse offline or legacy LXD data without an adoption runbook
+  ansible.builtin.assert:
+    that:
+      - not microcloud_lxd_paths.results[2].stat.exists
+      - not microcloud_lxd_paths.results[0].stat.exists or microcloud_lxd_paths.results[1].stat.exists
+    fail_msg: Existing offline/legacy LXD data needs recovery/adoption, not fresh bootstrap.
+
+- name: Inventory existing LXD API resources without initializing a client
+  ansible.builtin.command:
+    argv:
+      - curl
+      - --fail
+      - --silent
+      - --show-error
+      - --max-time
+      - '10'
+      - --unix-socket
+      - /var/snap/lxd/common/lxd/unix.socket
+      - "http://localhost/1.0/{{ item }}"
+  loop: [storage-pools, 'networks?recursion=1', instances, cluster]
+  register: microcloud_lxd_resources
+  changed_when: false
+  check_mode: false
+  when: microcloud_lxd_paths.results[1].stat.exists
+
+- name: Refuse initialized LXD resources before host changes
+  ansible.builtin.assert:
+    that:
+      - (microcloud_lxd_resources.results[0].stdout | from_json).metadata | length == 0
+      - (microcloud_lxd_resources.results[1].stdout | from_json).metadata | selectattr('managed', 'equalto', true) | list | length == 0
+      - (microcloud_lxd_resources.results[2].stdout | from_json).metadata | length == 0
+      - not (microcloud_lxd_resources.results[3].stdout | from_json).metadata.enabled
+    fail_msg: Existing LXD pools/networks/instances/cluster require explicit adoption; nothing was changed.
+  when: microcloud_lxd_paths.results[1].stat.exists
+
+- name: Display the reviewed host bootstrap scope
+  ansible.builtin.debug:
+    msg:
+      - "Storage (inspection only): {{ microcloud_storage_device }}"
+      - "Member: {{ microcloud_member_interface }} {{ microcloud_member_address }}"
+      - "Management internet transport: {{ microcloud_egress_interface }} {{ microcloud_egress_address }}"
+      - "Snaps: microcloud {{ microcloud_channel }}, lxd {{ microcloud_lxd_channel }}"
+      - No disk initialization, host network changes or external LXD listener will be configured.

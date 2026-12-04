@@ -1,0 +1,9 @@
+
+---
+- name: Run mandatory read-only host checks
+  ansible.builtin.import_tasks: preflight.yml
+  tags: always
+
+- name: Apply explicit host bootstrap stages
+  ansible.builtin.import_tasks: bootstrap.yml
+  when: not (microcloud_preflight_only | default(false) | bool)

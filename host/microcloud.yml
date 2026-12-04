@@ -1,0 +1,12 @@
+---
+- name: Bootstrap the physical MicroCloud host without initializing storage
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: true
+  vars_files:
+    - "{{ microcloud_vars_file | default(playbook_dir ~ '/microcloud.vars.yml') }}"
+  tasks:
+    - name: Run host preflight and explicit bootstrap stages
+      ansible.builtin.import_role:
+        name: "{{ playbook_dir }}/../roles/microcloud_host"

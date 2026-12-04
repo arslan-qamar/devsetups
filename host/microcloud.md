@@ -1,0 +1,177 @@
+# MicroCloud host bootstrap
+
+This is the explicit physical-host path. It is separate from workstation roles
+and project development VMs. The [playbook](microcloud.yml) always runs read-only
+preflight before any bootstrap changes, including in Ansible check mode.
+
+## Configure this host
+
+Run the interactive setup from the repository root as your normal user:
+
+```shell
+bash host/bootstrap-microcloud.sh
+```
+
+The wrapper first checks for QEMU/KVM, libvirt (`virsh`), Vagrant and its libvirt
+plugin, Ansible/Python and the host inspection/network tools. If prerequisites
+are missing, it offers to install them using the shared
+`bootstrap_host_dependencies` helper also used by the Ubuntu image builder.
+The MicroCloud profile reuses the `deps,kvm,libvirt,qemu,vagrant` roles and adds
+[support tools](microcloud-dependencies.yml). It does not install Packer,
+virt-manager or shared-folder services, and does not apply the host bridge role.
+Ansible itself is bootstrapped through apt if absent. Sudo authentication is
+requested in the terminal. On a fresh server, NetworkManager must manage the
+selected interfaces; the installer does not automatically switch a networkd
+configuration to NetworkManager.
+
+After new `kvm`/`libvirt` group membership, log out/in and rerun if access is not
+yet available. BIOS/firmware virtualization must be enabled. To install/check
+only prerequisites without opening the wizard:
+
+```shell
+bash host/bootstrap-microcloud.sh --dependencies-only
+```
+
+The wizard lists available whole disks by model, size and serial, then prompts
+for the member/private communication interface and the management VM's internet
+transport. On this host, choose the **980 PRO**, **br0** for member/private
+communication, and **wlo1** for the management VM's internet transport. The
+physical member interface is separate from the VM's private virtual bridge.
+Bridge ports and existing libvirt/container interfaces are excluded from the
+network menu; select their parent host bridge instead.
+
+It captures static addresses, gateways and DNS, suggests nonoverlapping private
+subnets, and asks you to accept the OS-compatible stable release pair. For this
+Ubuntu 24.04 host that is MicroCloud `2/stable` with LXD `5.21/stable`; Ubuntu
+26.04 uses `3/stable` with `6/stable`. The wizard does not upgrade Ubuntu. Check
+[Canonical's matrix](https://canonical.com/microcloud/docs/default/reference/releases-snaps/)
+before updating the encoded mapping.
+
+Before any disk/network changes, it displays the full selection. Disk selection
+has no default: enter an explicit number. Mounted disks (including the OS disk
+and active swap), read-only/removable disks, active mappings and disks referenced
+by libvirt VMs are blocked. Unmount intended data disks yourself before running
+the wizard; it never unmounts a system or data filesystem automatically.
+
+A dirty eligible disk requires typing `ERASE <serial>` before its partition and
+filesystem signatures are removed. The disk identity and usage are rechecked
+before erasure. Existing ZFS/Ceph storage takes recovery/adoption instead. An
+already raw disk such as the prepared 980 PRO is inspected and left untouched.
+The result is a raw disk, **not an ext4/NTFS format**: MicroCloud creates ZFS later
+at initialization. `wipefs --backup` saves signature bytes in the privileged
+user's home; these are not recoverable copies of the disk's data.
+
+Router address exclusions must be confirmed before the wizard converts chosen
+NetworkManager profiles to static IPv4, preserving the selected address/gateway/
+DNS and existing route priorities. Any needed profile changes are displayed and
+reapplied in place; a failed reapply attempts to restore the previous profile.
+Use a local console when changing networking. This selection does not yet create
+the management VM, its bridge, firewall policy or Wi-Fi-specific routing.
+
+The wizard writes [microcloud.vars.yml](microcloud.vars.yml) automatically and
+keeps a timestamped copy before replacing an existing file. These vars contain
+no credentials. After the confirmed disk/network preparation, choose to finish
+without running the playbook, run read-only preflight, preview or apply bootstrap.
+Sudo authentication happens in your terminal when needed.
+Existing files can also be reused without repeating disk preparation.
+
+Other options:
+
+```shell
+bash host/bootstrap-microcloud.sh --list
+bash host/bootstrap-microcloud.sh --output /absolute/path/to/host-inputs.yml
+```
+
+`--list` only inventories the host; it never prompts, requests sudo or changes
+anything. [The example vars](microcloud.vars.example.yml) remains a reference for
+noninteractive provisioning; hand-authoring YAML is not required.
+
+### One-time Docker removal on the existing host
+
+Fresh MicroCloud hosts are assumed not to have Docker. There is no Docker
+removal, image/volume inventory or cleanup logic in the reusable playbook.
+For this existing host only, run:
+
+```shell
+sudo bash host/remove-host-docker.sh
+```
+
+This uses apt's normal confirmation prompt to remove installed Docker engine/
+CLI/plugins packages. Docker data directories, images, volumes and the shared
+containerd runtime are retained. It does not prune data or flush firewall rules.
+Reboot afterward to clear stale runtime networking, then check existing libvirt
+VM connectivity before continuing with the wizard. Run this script only on the
+physical host, not inside development VMs.
+
+## Run from the repository root
+
+First run the integrated read-only stage:
+
+```shell
+ansible-playbook -i localhost, host/microcloud.yml --ask-become-pass \
+  -e microcloud_preflight_only=true
+```
+
+Then preview and apply the reviewed bootstrap:
+
+```shell
+ansible-playbook -i localhost, host/microcloud.yml --ask-become-pass --check
+ansible-playbook -i localhost, host/microcloud.yml --ask-become-pass
+```
+
+An alternate vars file can be selected with
+`-e microcloud_vars_file=/absolute/path/to/host-inputs.yml`. Do not skip tasks or
+start in the middle of the play; the mandatory preflight is the safety boundary.
+Check mode executes read-only probes but skips backups and snap writes. It is a
+preview, not evidence that snap installation ran.
+
+Preflight checks the disk, expected active static IPv4 addresses, planned subnet
+overlap with assigned addresses and all IPv4 route tables, host capacity, KVM,
+libvirt, installed snap tracks and existing LXD resources. Initialized/offline
+LXD requires recovery/adoption rather than this fresh bootstrap. VPN routes only
+appear if present during inspection; check disconnected VPN ranges manually.
+
+The playbook takes protected configuration snapshots under
+`microcloud_backup_root`. Snapshotting firewall rules does not replace reviewing
+them. NetworkManager backups contain Wi-Fi credentials: the backup directory is
+root-only; keep any off-host copies protected.
+
+Only absent LXD/MicroCloud snaps are installed, with explicit compatible tracks
+and cohorts. Existing snaps are not automatically refreshed or switched between
+tracks. Automatic refreshes are held; coordinate tested updates as a separate
+maintenance operation. Ceph and OVN are omitted for this local-storage design.
+Rerunning before initialization rechecks the host and leaves installed versions
+alone, while retaining a fresh configuration snapshot.
+
+## Initialization is a separate operator stage
+
+Do not initialize until the local managed-bridge topology and host firewall have
+been reviewed. Bootstrap installs software; it does not configure a public API
+listener, prepare/wipe disks, create a workload network or run `microcloud init`.
+
+From the physical console, after reviewing the remaining gates:
+
+```shell
+sudo microcloud init
+```
+
+Choose one member, the fixed Ethernet member address, and exactly the approved
+980 PRO stable disk ID for local storage. Skip distributed Ceph/OVN. Verify the
+exact prompts against the installed release. Do not use wildcard disk filters
+or reinitialize a retained pool. Keep inbound API traffic blocked except for the
+reviewed administration paths; inspect listeners/firewall immediately afterward.
+
+Verify cluster membership, pools and networks using `microcloud cluster list`,
+`lxc cluster list`, `lxc storage list` and `lxc network list`; check both existing
+libvirt VMs' networking. Platform resource policy, the independent management VM,
+its restricted credentials and Wi-Fi-only internet routing remain subsequent
+stages in the [implementation plan](../docs/plans/2026-12-03-microcloud-platform-implementation-plan.md).
+
+## Recovery and fresh reinstalls
+
+Configuration snapshots contain addresses/routes, libvirt network definitions,
+firewall rules and NetworkManager profiles. Restore only the affected settings
+from the console after review; do not blindly flush/replace live firewall rules.
+They are not instance/volume backups. After initialization, use LXD recovery and
+off-host workload backups. A fresh OS with retained storage must take adoption/
+recovery, even if no LXD packages are installed yet.

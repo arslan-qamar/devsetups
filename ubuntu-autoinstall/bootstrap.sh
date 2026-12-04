@@ -17,15 +17,7 @@ require_command() {
 
 require_command sudo
 
-VAGRANT_USER=${SUDO_USER:-$USER}
-
-run_as_vagrant_user() {
-  if [[ ${EUID} -eq 0 && -n ${SUDO_USER:-} ]]; then
-    sudo -u "$VAGRANT_USER" "$@"
-  else
-    "$@"
-  fi
-}
+source "$REPO_ROOT/host/lib/virtualization-dependencies.sh"
 
 get_user_home() {
   local username=$1
@@ -89,24 +81,6 @@ find_latest_matching_file() {
 
   [[ -n "$latest_path" ]] || return 1
   printf '%s\n' "$latest_path"
-}
-
-bootstrap_host_dependencies() {
-  require_command ansible-playbook
-
-  echo "[+] Installing host dependencies with Ansible..."
-  run_as_vagrant_user ansible-playbook -vvv "$REPO_ROOT/main.yml" -i "localhost," --connection="local" --extra-vars "state=present" -t="deps,virtmanager,kvm,libvirt,qemu,packer,vagrant,vm_shared_folder" -K
-
-  echo "[+] Installing vagrant-libvirt plugin for user ${VAGRANT_USER}..."
-  run_as_vagrant_user vagrant plugin install vagrant-libvirt
-}
-
-has_vagrant_libvirt_plugin() {
-  if ! command -v vagrant >/dev/null 2>&1; then
-    return 1
-  fi
-
-  run_as_vagrant_user vagrant plugin list 2>/dev/null | grep -q '^vagrant-libvirt '
 }
 
 bootstrap_host_dependencies_needed() {

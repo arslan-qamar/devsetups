@@ -1,0 +1,38 @@
+---
+- name: Install support tools for the interactive MicroCloud host setup
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: true
+  tasks:
+    - name: Require the Ubuntu host supported by this bootstrap
+      ansible.builtin.assert:
+        that: ansible_distribution == 'Ubuntu'
+
+    - name: Install host inspection and network management tools
+      ansible.builtin.apt:
+        name:
+          - python3
+          - python3-apt
+          - ca-certificates
+          - wget
+          - gnupg
+          - util-linux
+          - udev
+          - iproute2
+          - network-manager
+          - snapd
+          - curl
+          - nftables
+          - iptables
+          - tar
+          - coreutils
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Ensure snapd's socket is enabled for later component installation
+      ansible.builtin.systemd:
+        name: snapd.socket
+        enabled: true
+        state: started

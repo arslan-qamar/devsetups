@@ -1,5 +1,64 @@
 # Host Setup
 
+## MicroCloud hosts and fresh installations
+
+For a fresh host, use the interactive setup:
+
+```shell
+bash host/bootstrap-microcloud.sh
+```
+
+The wrapper checks/bootstraps host prerequisites first using the same shared
+`bootstrap_host_dependencies` helper as the Ubuntu image builder. It reuses the
+existing QEMU/KVM/libvirt/Vagrant roles plus MicroCloud support tools. It offers
+installation when tools/plugins are missing; a new login may be needed for
+virtualization group membership. `--dependencies-only` stops after that stage;
+`--list` never installs anything.
+
+The wizard lists disks and network interfaces, prepares the selected eligible
+storage disk after a serial-specific erase confirmation, captures static IPv4
+settings and generates [the host vars](microcloud.vars.yml). After preparation,
+it offers finish, read-only preflight, preview or apply. See the
+[bootstrap runbook](microcloud.md) for the complete flow.
+
+The [host playbook](microcloud.yml) always runs preflight before changing the
+host. You can also run its read-only stage directly:
+
+```shell
+ansible-playbook -i localhost, host/microcloud.yml --ask-become-pass \
+  -e microcloud_preflight_only=true
+```
+
+Fresh hosts are assumed not to have Docker. For the existing host's one-time
+Docker removal, run this separately and reboot afterward:
+
+```shell
+sudo bash host/remove-host-docker.sh
+```
+
+No Docker removal or image/volume cleanup is part of the reusable bootstrap.
+The standalone script removes packages and retains data and shared containerd.
+
+The wizard and [standalone preflight](microcloud-preflight.sh) reject mounted or
+partitioned storage at the appropriate stage; no disk is automatically selected.
+An existing LXD/ZFS installation requires recovery/adoption instead of fresh
+initialization. On a reinstall, rerun the wizard or reuse reviewed vars and
+restore the expected static network profiles. Confirm router exclusions again
+if the router was reset. Ordinary development-box setup must not inherit this
+host's storage or address choices.
+
+For only the final read-only signature probe:
+
+```shell
+sudo wipefs --no-act /dev/disk/by-id/nvme-Samsung_SSD_980_PRO_1TB_S5GXNX0T245929W
+```
+
+Successful completion with no output means no recognized signatures were found.
+Do not add `--all`: this command is an inspection, not a disk wipe. Also verify
+the disk is unmounted and has no partitions; preflight performs those checks.
+
+## General workstation setup
+
 To setup host run the following command:
 ```shell
 wget --header="Cache-Control: no-cache" -qO- "https://raw.githubusercontent.com/arslan-qamar/devsetups/refs/heads/main/bootstrap.sh?ts=$(date +%s)" | bash -s "main.yml" "localhost," "local" "install" "deps,zsh,dotnet,doppler,githubcli,packer,python,vagrant,vscode,zsh,docker,rider," "true"

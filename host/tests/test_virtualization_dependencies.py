@@ -1,0 +1,86 @@
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+LIBRARY = ROOT / 'host/lib/virtualization-dependencies.sh'
+
+
+class DependencyBootstrapTests(unittest.TestCase):
+    def run_profile(self, profile, plugin=True, missing_ansible=False):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / 'commands'
+            script = r'''
+set -euo pipefail
+source "$TEST_LIBRARY"
+run_as_vagrant_user() { "$@"; }
+ansible-playbook() { printf 'ansible: %s\n' "$*" >> "$TEST_LOG"; }
+sudo() { printf 'sudo: %s\n' "$*" >> "$TEST_LOG"; }
+vagrant() {
+  if [[ $* == 'plugin list' ]]; then
+    [[ $TEST_PLUGIN == true ]] && echo 'vagrant-libvirt (test)'
+    return 0
+  fi
+  printf 'vagrant: %s\n' "$*" >> "$TEST_LOG"
+}
+command() {
+  if [[ $* == '-v ansible-playbook' && $TEST_MISSING_ANSIBLE == true ]]; then return 1; fi
+  builtin command "$@"
+}
+bootstrap_host_dependencies "$TEST_PROFILE"
+'''
+            environment = dict(os.environ, TEST_LIBRARY=str(LIBRARY), TEST_LOG=str(log),
+                               TEST_PROFILE=profile, TEST_PLUGIN=str(plugin).lower(),
+                               TEST_MISSING_ANSIBLE=str(missing_ansible).lower())
+            subprocess.run(['bash', '-c', script], env=environment, check=True,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            return log.read_text()
+
+    def test_microcloud_uses_narrow_existing_roles(self):
+        log = self.run_profile('microcloud')
+        self.assertIn('--tags deps,kvm,libvirt,qemu,vagrant', log)
+        self.assertIn('host/microcloud-dependencies.yml', log)
+        self.assertNotIn('vm_shared_folder', log)
+        self.assertNotIn('packer', log)
+        self.assertNotIn('virtmanager', log)
+        self.assertNotIn('sudo:', log)
+        self.assertNotIn('vagrant:', log)
+
+    def test_image_profile_preserves_its_existing_dependencies(self):
+        log = self.run_profile('image')
+        self.assertIn('--tags deps,virtmanager,kvm,libvirt,qemu,packer,vagrant,vm_shared_folder', log)
+        self.assertNotIn('microcloud-dependencies.yml', log)
+
+    def test_missing_ansible_is_installed_before_using_roles(self):
+        log = self.run_profile('microcloud', missing_ansible=True)
+        self.assertIn('sudo: apt-get install -y ansible python3', log)
+        self.assertLess(log.index('sudo:'), log.index('ansible:'))
+
+    def test_missing_plugin_is_installed_for_the_invoking_user(self):
+        self.assertIn('vagrant: plugin install vagrant-libvirt',
+                      self.run_profile('microcloud', plugin=False))
+
+    def test_list_bypasses_dependency_bootstrap(self):
+        with tempfile.TemporaryDirectory() as directory:
+            python = Path(directory) / 'python3'
+            python.write_text('#!/bin/sh\nprintf "wizard: %s\\n" "$*"\n')
+            python.chmod(0o755)
+            # Force the detector to see QEMU as missing if called. --list must
+            # bypass it and invoke Python even without a terminal.
+            bash_env = Path(directory) / 'bash_env'
+            bash_env.write_text('command() {\n'
+                                ' if [[ $* == "-v qemu-system-x86_64" ]]; then return 1; fi\n'
+                                ' builtin command "$@"\n}\n')
+            result = subprocess.run(['bash', str(ROOT / 'host/bootstrap-microcloud.sh'), '--list'],
+                                    env=dict(os.environ, PATH=f'{directory}:{os.environ["PATH"]}',
+                                             BASH_ENV=str(bash_env)),
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('configure-microcloud.py --list', result.stdout)
+            self.assertNotIn('prerequisites', result.stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()

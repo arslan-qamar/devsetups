@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+set -euo pipefail
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+source "$script_dir/lib/virtualization-dependencies.sh"
+
+read_only=false
+dependencies_only=false
+wizard_args=()
+while (( $# )); do
+  case "$1" in
+    --list|--help|-h) read_only=true; wizard_args+=("$1"); shift ;;
+    --dependencies-only) dependencies_only=true; shift ;;
+    --output)
+      if (( $# < 2 )) || [[ -z $2 || $2 == --* ]]; then
+        echo 'Missing value for --output' >&2
+        exit 2
+      fi
+      wizard_args+=("$1" "$2"); shift 2 ;;
+    *) echo "Unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+
+# Inspection/help must not install packages, plugins or start services.
+if [[ $read_only == true ]]; then
+  exec python3 "$script_dir/configure-microcloud.py" "${wizard_args[@]}"
+fi
+if (( EUID == 0 )); then
+  echo 'Run as your normal login user; dependency installation requests sudo when needed.' >&2
+  exit 1
+fi
+if microcloud_host_dependencies_needed; then
+  echo 'Required host tools or libvirt support are missing/unavailable.'
+  echo 'Setup uses the existing deps/kvm/libvirt/qemu/vagrant roles plus host inspection tools.'
+  if [[ ! -t 0 ]]; then
+    echo 'Rerun in a terminal to install host prerequisites.' >&2
+    exit 1
+  fi
+  read -r -p 'Install/repair these host prerequisites now? [Y/n]: ' response
+  if [[ ${response,,} == n || ${response,,} == no ]]; then
+    exit 1
+  fi
+  bootstrap_host_dependencies microcloud
+fi
+if [[ ! -r /dev/kvm || ! -w /dev/kvm ]] || \
+   ! timeout 10 virsh -c qemu:///system uri >/dev/null 2>&1; then
+  echo 'KVM/libvirt access is not ready. After new group membership, log out/in and rerun.' >&2
+  echo 'Also verify hardware virtualization is enabled and libvirt is running.' >&2
+  exit 1
+fi
+if [[ $dependencies_only == true ]]; then
+  echo 'MicroCloud host prerequisites are ready.'
+  exit 0
+fi
+exec python3 "$script_dir/configure-microcloud.py" "${wizard_args[@]}"
