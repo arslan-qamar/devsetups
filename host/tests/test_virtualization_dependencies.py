@@ -1,4 +1,5 @@
 import os
+import json
 from pathlib import Path
 import subprocess
 import tempfile
@@ -9,6 +10,58 @@ LIBRARY = ROOT / 'host/lib/virtualization-dependencies.sh'
 
 
 class DependencyBootstrapTests(unittest.TestCase):
+    def group_refresh_needed(self, account, session):
+        script = r'''
+source "$TEST_LIBRARY"
+VAGRANT_USER=testuser
+id() {
+  if (( $# == 2 )); then printf '%s\n' "$TEST_ACCOUNT";
+  else printf '%s\n' "$TEST_SESSION"; fi
+}
+if virtualization_groups_need_refresh; then echo refresh; else echo unchanged; fi
+'''
+        result = subprocess.run(['bash', '-c', script], check=True, text=True, capture_output=True,
+                                env=dict(os.environ, TEST_LIBRARY=str(LIBRARY),
+                                         TEST_ACCOUNT=account, TEST_SESSION=session))
+        return result.stdout.strip() == 'refresh'
+
+    def test_refresh_detects_new_account_groups(self):
+        self.assertTrue(self.group_refresh_needed('user sudo kvm libvirt', 'user sudo'))
+
+    def test_no_refresh_when_session_groups_are_current(self):
+        self.assertFalse(self.group_refresh_needed('user sudo kvm libvirt', 'user sudo kvm libvirt'))
+
+    def test_missing_account_membership_needs_installation_not_refresh(self):
+        self.assertFalse(self.group_refresh_needed('user sudo', 'user sudo'))
+
+    @unittest.skipIf(os.geteuid() == 0, 'The interactive wrapper intentionally refuses root callers')
+    def test_wrapper_refreshes_once_and_preserves_arguments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            sudo = Path(directory) / 'sudo'
+            sudo.write_text('#!/usr/bin/python3\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n')
+            sudo.chmod(0o755)
+            bash_env = Path(directory) / 'bash_env'
+            bash_env.write_text('id() {\n'
+                                ' if [[ $* == "-un" ]]; then echo testuser;\n'
+                                ' elif (( $# == 2 )); then echo "testuser kvm libvirt";\n'
+                                ' else echo testuser; fi\n}\n')
+            environment = dict(os.environ, PATH=f'{directory}:{os.environ["PATH"]}',
+                               BASH_ENV=str(bash_env), DEVSETUPS_MICROCLOUD_GROUPS_REFRESHED='0')
+            arguments = ['--output', '/tmp/path with spaces.yml', '--dependencies-only']
+            result = subprocess.run(['bash', str(ROOT / 'host/bootstrap-microcloud.sh'), *arguments],
+                                    env=environment, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            command = json.loads(result.stdout.splitlines()[-1])
+            self.assertEqual(command[:4], ['-H', '-u', 'testuser', '--'])
+            self.assertIn('DEVSETUPS_MICROCLOUD_GROUPS_REFRESHED=1', command)
+            self.assertEqual(command[-len(arguments):], arguments)
+            environment['DEVSETUPS_MICROCLOUD_GROUPS_REFRESHED'] = '1'
+            retry = subprocess.run(['bash', str(ROOT / 'host/bootstrap-microcloud.sh'), *arguments],
+                                   env=environment, capture_output=True, text=True)
+            self.assertNotEqual(retry.returncode, 0)
+            self.assertIn('Group refresh did not take effect', retry.stderr)
+            self.assertNotIn('["-H"', retry.stdout)
+
     def run_profile(self, profile, plugin=True, missing_ansible=False):
         with tempfile.TemporaryDirectory() as directory:
             log = Path(directory) / 'commands'
