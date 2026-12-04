@@ -24,8 +24,11 @@ requested in the terminal. On a fresh server, NetworkManager must manage the
 selected interfaces; the installer does not automatically switch a networkd
 configuration to NetworkManager.
 
-After new `kvm`/`libvirt` group membership, log out/in and rerun if access is not
-yet available. BIOS/firmware virtualization must be enabled. To install/check
+After new `kvm`/`libvirt` group membership, the wrapper restarts itself once as
+the same non-root user through sudo to refresh its groups; a desktop logout is
+not normally needed. Your existing desktop/terminal session stays unchanged.
+It then checks real KVM/libvirt access; firmware/service issues still stop setup.
+To install/check
 only prerequisites without opening the wizard:
 
 ```shell

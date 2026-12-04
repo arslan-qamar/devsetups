@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # Shared host dependency entrypoint; sourcing this file never installs anything.
 DEVSETUPS_VIRTUALIZATION_REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-VAGRANT_USER=${SUDO_USER:-${USER:-$(id -un)}}
+if [[ ${EUID} -eq 0 ]]; then
+  VAGRANT_USER=${SUDO_USER:-$(id -un)}
+else
+  VAGRANT_USER=$(id -un)
+fi
 
 run_as_vagrant_user() {
   if [[ ${EUID} -eq 0 && -n ${SUDO_USER:-} ]]; then
@@ -14,6 +18,18 @@ run_as_vagrant_user() {
 has_vagrant_libvirt_plugin() {
   command -v vagrant >/dev/null 2>&1 || return 1
   run_as_vagrant_user vagrant plugin list 2>/dev/null | grep -q '^vagrant-libvirt '
+}
+
+virtualization_groups_need_refresh() {
+  local account_groups session_groups group
+  account_groups=$(id -nG "$VAGRANT_USER") || return 1
+  session_groups=$(id -nG) || return 1
+  for group in kvm libvirt; do
+    if [[ " $account_groups " == *" $group "* && " $session_groups " != *" $group "* ]]; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 bootstrap_host_dependencies() {

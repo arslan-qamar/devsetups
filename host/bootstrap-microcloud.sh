@@ -2,6 +2,7 @@
 set -euo pipefail
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$script_dir/lib/virtualization-dependencies.sh"
+original_args=("$@")
 
 read_only=false
 dependencies_only=false
@@ -28,6 +29,22 @@ if (( EUID == 0 )); then
   echo 'Run as your normal login user; dependency installation requests sudo when needed.' >&2
   exit 1
 fi
+
+refresh_virtualization_groups() {
+  if virtualization_groups_need_refresh; then
+    if [[ ${DEVSETUPS_MICROCLOUD_GROUPS_REFRESHED:-0} == 1 ]]; then
+      echo 'Group refresh did not take effect. Check sudo group policy, or log out/in and rerun.' >&2
+      exit 1
+    fi
+    echo 'Refreshing this setup process with your new virtualization groups; no logout is needed.'
+    # sudo initializes the target user's supplementary groups. Stay as the same
+    # non-root user, preserve arguments, and retry only once to avoid a loop.
+    exec sudo -H -u "$VAGRANT_USER" -- env DEVSETUPS_MICROCLOUD_GROUPS_REFRESHED=1 \
+      bash "$script_dir/bootstrap-microcloud.sh" "${original_args[@]}"
+  fi
+}
+
+refresh_virtualization_groups
 if microcloud_host_dependencies_needed; then
   echo 'Required host tools or libvirt support are missing/unavailable.'
   echo 'Setup uses the existing deps/kvm/libvirt/qemu/vagrant roles plus host inspection tools.'
@@ -41,10 +58,10 @@ if microcloud_host_dependencies_needed; then
   fi
   bootstrap_host_dependencies microcloud
 fi
+refresh_virtualization_groups
 if [[ ! -r /dev/kvm || ! -w /dev/kvm ]] || \
    ! timeout 10 virsh -c qemu:///system uri >/dev/null 2>&1; then
-  echo 'KVM/libvirt access is not ready. After new group membership, log out/in and rerun.' >&2
-  echo 'Also verify hardware virtualization is enabled and libvirt is running.' >&2
+  echo 'KVM/libvirt access is not ready. Verify /dev/kvm permissions, hardware virtualization and libvirt.' >&2
   exit 1
 fi
 if [[ $dependencies_only == true ]]; then

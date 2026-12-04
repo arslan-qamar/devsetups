@@ -11,8 +11,8 @@ bash host/bootstrap-microcloud.sh
 The wrapper checks/bootstraps host prerequisites first using the same shared
 `bootstrap_host_dependencies` helper as the Ubuntu image builder. It reuses the
 existing QEMU/KVM/libvirt/Vagrant roles plus MicroCloud support tools. It offers
-installation when tools/plugins are missing; a new login may be needed for
-virtualization group membership. `--dependencies-only` stops after that stage;
+installation when tools/plugins are missing and refreshes its process groups
+through sudo when needed, without a desktop logout. `--dependencies-only` stops after that stage;
 `--list` never installs anything.
 
 The wizard lists disks and network interfaces, prepares the selected eligible
