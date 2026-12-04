@@ -1,7 +1,8 @@
 - name: "{{ 'Remove' if state == 'absent' else 'Install' }} KVM packages"
   apt:
     name:
-      - qemu-kvm
+      # Resolute offers both standard and HWE providers for the virtual qemu-kvm package.
+      - "{{ 'qemu-system-x86' if ansible_distribution == 'Ubuntu' and ansible_distribution_release == 'resolute' and ansible_architecture == 'x86_64' else 'qemu-kvm' }}"
       - cpu-checker
     state: "{{ state }}"
     update_cache: yes

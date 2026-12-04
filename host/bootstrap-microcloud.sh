@@ -12,6 +12,7 @@ while (( $# )); do
   case "$1" in
     --list|--help|-h) read_only=true; wizard_args+=("$1"); shift ;;
     --dependencies-only) dependencies_only=true; shift ;;
+    --erase-existing-storage) wizard_args+=("$1"); shift ;;
     --role)
       if (( $# < 2 )) || [[ $2 != platform && $2 != join ]]; then
         echo '--role must be platform or join' >&2
@@ -53,6 +54,11 @@ refresh_virtualization_groups() {
 }
 
 refresh_virtualization_groups
+# Ubuntu's sudo-rs can emit a PAM prompt that the packaged Ansible does not recognize.
+if [[ -z ${ANSIBLE_BECOME_EXE:-} && -z ${ANSIBLE_SUDO_EXE:-} && -x /usr/bin/sudo.ws ]] &&
+   [[ $(readlink -f /usr/bin/sudo) == $(readlink -f /usr/bin/sudo-rs) ]]; then
+  export ANSIBLE_SUDO_EXE=/usr/bin/sudo.ws
+fi
 if microcloud_host_dependencies_needed "$node_role"; then
   echo "Required prerequisites are missing/unavailable for mode: $node_role."
   if [[ $node_role == platform ]]; then

@@ -113,12 +113,16 @@ def storage_signatures(device):
     return results
 
 
-def prepare_storage(selected, ask=input, execute=privileged):
+def prepare_storage(selected, ask=input, execute=privileged, *, erase_existing_storage=False):
     """Wipe only an eligible, revalidated disk after a serial-specific confirmation."""
     current = recheck_disk(selected)
     signatures = storage_signatures(current)
-    if any(value.strip() in ('zfs_member', 'ceph_bluestore') for value in signatures):
-        raise ValueError('Existing ZFS/Ceph storage requires recovery/adoption; this wizard will not erase it.')
+    protected = {'zfs_member', 'ceph_bluestore'}
+    if protected.intersection(map(str.strip, signatures)):
+        if not erase_existing_storage:
+            raise ValueError('Existing ZFS/Ceph storage requires recovery/adoption. '
+                             'For intentional erasure, rerun with --erase-existing-storage.')
+        print('Existing ZFS/Ceph signatures detected. Continue only if this disk is no longer in use.')
     if not signatures and not current.get('children'):
         print('Selected disk is already raw; no preparation writes are needed.')
         return
@@ -129,6 +133,8 @@ def prepare_storage(selected, ask=input, execute=privileged):
         raise ValueError('Disk preparation cancelled; no disk writes performed.')
     # Revalidate after the prompt, including new mounts and VM attachments.
     current = recheck_disk(current)
+    if not erase_existing_storage and protected.intersection(map(str.strip, storage_signatures(current))):
+        raise ValueError('ZFS/Ceph signatures appeared after confirmation. Restart disk selection.')
     for child in current.get('children', []):
         execute(['wipefs', '--all', '--backup', '--lock=yes', '--', child['name']])
     execute(['wipefs', '--all', '--backup', '--lock=yes', '--', current['stable_id']])
@@ -229,6 +235,42 @@ def profile_changes(settings):
     return {key: value for key, value in wanted.items() if current[key] != value}
 
 
+def manual_profile_active(settings):
+    active = run(['nmcli', '-g', 'GENERAL.CON-UUID', 'device', 'show', settings['name']])
+    return active == settings['profile'] and run(
+        ['nmcli', '-g', 'ipv4.method', 'connection', 'show', 'uuid', active]) == 'manual'
+
+
+def repair_netplan_dhcp(settings):
+    name = settings['name']
+    if not re.fullmatch(r'[a-zA-Z0-9_-]+', name) or not shutil.which('netplan'):
+        return False
+    filename = f'/run/NetworkManager/system-connections/netplan-{name}.nmconnection'
+    profiles = run(['nmcli', '-t', '-f', 'UUID,FILENAME', 'connection', 'show']).splitlines()
+    if f"{settings['profile']}:{filename}" not in profiles:
+        return False
+    key = f'ethernets.{name}.dhcp4'
+    if privileged(['netplan', 'get', key], capture=True) != 'true':
+        return False
+
+    def set_dhcp(value):
+        privileged(['netplan', 'set', '--origin-hint', f'99-devsetups-microcloud-{name}', f'{key}={value}'])
+        privileged(['netplan', 'generate'])
+        privileged(['nmcli', 'connection', 'load', filename])
+        privileged(['nmcli', 'device', 'reapply', name])
+
+    print(f'Disabling IPv4 DHCP in Netplan for {name}.')
+    try:
+        set_dhcp('false')
+        if manual_profile_active(settings):
+            return True
+    except (OSError, subprocess.SubprocessError, KeyboardInterrupt):
+        set_dhcp('null')
+        raise
+    set_dhcp('null')
+    return False
+
+
 def apply_network(settings, changes):
     if not changes:
         return
@@ -244,11 +286,45 @@ def apply_network(settings, changes):
     try:
         modify(changes)
         privileged(['nmcli', 'device', 'reapply', settings['name']])
-    except subprocess.SubprocessError:
+        if not manual_profile_active(settings):
+            # Only change the Netplan DHCP flag when the static fields already match.
+            if changes == {'method': 'manual'} and repair_netplan_dhcp(settings):
+                return
+            raise ValueError(f"{settings['name']} did not retain a manual IPv4 profile. "
+                             'Check the persistent NetworkManager or Netplan configuration.')
+    except (ValueError, subprocess.SubprocessError):
         print(f"Restoring previous IPv4 settings for {settings['name']}.", file=sys.stderr)
         modify(previous)
         privileged(['nmcli', 'device', 'reapply', settings['name']])
         raise
+
+
+def repair_saved_network(path):
+    import yaml
+
+    try:
+        values = yaml.safe_load(path.read_text())
+        settings = []
+        for role in ('member', 'egress'):
+            prefix = f'microcloud_{role}_'
+            name = values[prefix + 'interface']
+            profile = run(['nmcli', '-g', 'GENERAL.CON-UUID', 'device', 'show', name])
+            if not profile or profile == '--':
+                raise ValueError(f'{name} has no active NetworkManager profile.')
+            settings.append(dict(name=name, profile=profile,
+                                 address=str(ipaddress.IPv4Interface(values[prefix + 'address'])),
+                                 gateway=values[prefix + 'gateway'],
+                                 dns=values[prefix + 'dns']))
+    except (KeyError, TypeError, yaml.YAMLError) as exc:
+        raise ValueError(f'Invalid saved network settings in {path}.') from exc
+
+    changes = [(device, profile_changes(device)) for device in settings]
+    for device, fields in changes:
+        print(f"IPv4 profile changes on {device['name']}: {fields or 'none'}")
+    if any(fields for _, fields in changes) and confirm(
+            'Apply these saved static IPv4 settings to the active profiles?'):
+        for device, fields in changes:
+            apply_network(device, fields)
 
 
 def release_pair(os_release):
@@ -283,9 +359,112 @@ def write_vars(path, values):
     print(f'Saved {path}')
 
 
+def generate_management_vars(host_vars, output):
+    import yaml
+
+    try:
+        saved = yaml.safe_load(host_vars.read_text())
+    except yaml.YAMLError as exc:
+        raise ValueError(f'Invalid MicroCloud settings in {host_vars}.') from exc
+    if not isinstance(saved, dict):
+        raise ValueError(f'Expected MicroCloud settings in {host_vars}.')
+    key_path = Path(input('Dedicated SSH public key file [~/.ssh/microcloud-management.pub]: ').strip()
+                    or '~/.ssh/microcloud-management.pub').expanduser()
+    if not os.path.lexists(key_path):
+        if key_path.suffix != '.pub':
+            raise ValueError('Use a .pub filename for the new SSH public key.')
+        private_key = key_path.with_suffix('')
+        if os.path.lexists(private_key):
+            if not confirm(f'Recover the public key from {private_key}?'):
+                return False
+            public_key = run(['ssh-keygen', '-y', '-f', str(private_key)])
+            if not public_key.startswith('ssh-ed25519 '):
+                raise ValueError('The existing private key is not Ed25519.')
+            with key_path.open('x') as stream:
+                stream.write(public_key + '\n')
+        else:
+            if not confirm(f'Generate a dedicated Ed25519 SSH key pair at {private_key}?'):
+                return False
+            key_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            subprocess.run(['ssh-keygen', '-t', 'ed25519', '-f', str(private_key)], check=True)
+    key = key_path.read_text().strip().split()
+    if len(key) < 2 or key[0] != 'ssh-ed25519':
+        raise ValueError('Select an Ed25519 SSH public key file.')
+    run(['ssh-keygen', '-l', '-f', str(key_path)])
+
+    links = {link['ifname'] for link in json.loads(run(['ip', '-j', 'link', 'show']))}
+
+    def interface(label, default):
+        name = input(f'{label} [{default}]: ').strip() or default
+        if name not in links or not re.fullmatch(r'[a-zA-Z0-9_.-]+', name):
+            raise ValueError(f'Unknown or unsupported host interface: {name}')
+        return name
+
+    egress = interface('Management VM internet interface', saved.get('microcloud_egress_interface', ''))
+    gateway = run(['nmcli', '-g', 'IP4.GATEWAY', 'device', 'show', egress])
+    if gateway in ('', '--') and egress == saved.get('microcloud_egress_interface'):
+        gateway = saved.get('microcloud_egress_gateway', '')
+    member = saved.get('microcloud_member_address', '')
+    lxd_address = str(ipaddress.IPv4Interface(member).ip) if member else ''
+    default_cidr = saved.get('microcloud_workload_cidr', '172.28.241.0/24')
+    cidr = ipaddress.IPv4Network(input(f'Workload subnet [{default_cidr}]: ').strip() or default_cidr)
+    bridge = input('LXD workload bridge [mc-workloads]: ').strip() or 'mc-workloads'
+    if not re.fullmatch(r'[a-zA-Z0-9_.-]+', bridge):
+        raise ValueError(f'Invalid workload bridge name: {bridge}')
+    values = {
+        'management_ssh_public_key': ' '.join(key[:2]),
+        'management_egress_interface': egress,
+        'management_egress_gateway': ipv4_prompt('Management VM internet gateway', gateway if gateway != '--' else ''),
+        'management_lxd_address': ipv4_prompt('Host LXD API IPv4 address', lxd_address),
+        'management_workload_cidr': str(cidr),
+        'management_workload_bridge': bridge,
+        'management_workload_gateway': ipv4_prompt('Workload bridge gateway', str(next(cidr.hosts()))),
+        'management_workload_egress_interface': interface(
+            'Workload internet interface', saved.get('microcloud_member_interface', '')),
+        'management_cluster_peer_addresses': parse_dns(input('Other cluster peer IPv4 addresses (optional): ')),
+    }
+    if ipaddress.IPv4Address(values['management_workload_gateway']) not in cidr:
+        raise ValueError('The workload bridge gateway must be in the workload subnet.')
+    print('\nManagement VM settings:\n' + render_vars(values))
+    if not confirm(f'Save these settings to {output}?'):
+        return False
+    write_vars(output, values)
+    return True
+
+
+def offer_management_vm(host_vars):
+    playbook = HERE / 'microcloud-management' / 'provision.yml'
+    default_vars = playbook.with_name('management.vars.yml')
+    if not confirm('Provision the management VM and apply its host routing and firewall rules?'):
+        return
+    if choose('Management VM settings', ['Generate settings', 'Use an existing vars file'], str,
+              default=2 if default_vars.is_file() else 1) == 'Generate settings':
+        if not generate_management_vars(host_vars, default_vars):
+            return
+        answer = ''
+    else:
+        answer = input(f'Reviewed management VM vars file [{default_vars}]: ').strip()
+    variables = Path(answer).expanduser().resolve() if answer else default_vars
+    if not variables.is_file():
+        raise ValueError(f'Management VM vars file missing: {variables}. '
+                         f'Prepare host-specific inputs using {playbook.with_name("management.vars.example.yml")}.')
+    subprocess.run(['ansible-playbook', '-i', 'localhost,', str(playbook), '--ask-become-pass',
+                    '-e', json.dumps({'management_vars_file': str(variables)})],
+                   check=True, cwd=HERE.parent)
+
+
 def next_step(path, node_role='platform'):
-    action = choose('Next step', ['Finish (skip playbook)', 'Run read-only preflight', 'Preview bootstrap', 'Apply bootstrap'], str)
+    actions = ['Finish (skip playbook)', 'Run read-only preflight', 'Preview bootstrap', 'Apply bootstrap']
+    if node_role == 'platform':
+        actions.extend(['Provision management VM', 'Generate management VM settings'])
+    action = choose('Next step', actions, str)
     if action == 'Finish (skip playbook)':
+        return
+    if action == 'Provision management VM':
+        offer_management_vm(path)
+        return
+    if action == 'Generate management VM settings':
+        generate_management_vars(path, HERE / 'microcloud-management' / 'management.vars.yml')
         return
     command = ['ansible-playbook', '-i', 'localhost,', str(HERE / 'microcloud.yml'),
                '--ask-become-pass', '-e', json.dumps({'microcloud_vars_file': str(path.resolve()),
@@ -295,6 +474,8 @@ def next_step(path, node_role='platform'):
     elif action == 'Preview bootstrap':
         command += ['--check']
     subprocess.run(command, check=True, cwd=HERE.parent)
+    if action == 'Apply bootstrap' and node_role == 'platform':
+        offer_management_vm(path)
 
 
 def main():
@@ -302,6 +483,8 @@ def main():
     parser.add_argument('--role', choices=['platform', 'join'], default='platform')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--list', action='store_true', help='List disks/interfaces without sudo, prompts or writes')
+    parser.add_argument('--erase-existing-storage', action='store_true',
+                        help='Allow erasing existing ZFS/Ceph signatures after disk-specific confirmation')
     args = parser.parse_args()
     if args.output is None:
         args.output = HERE / ('microcloud.join.vars.yml' if args.role == 'join' else 'microcloud.vars.yml')
@@ -325,7 +508,11 @@ def main():
     if not args.output.parent.is_dir():
         raise ValueError('The output directory must already exist.')
     if args.output.exists():
-        action = choose('An existing vars file is available', ['Configure again', 'Reuse it'], str)
+        action = choose('An existing vars file is available',
+                        ['Configure again', 'Reuse it', 'Repair saved NIC settings'], str)
+        if action == 'Repair saved NIC settings':
+            repair_saved_network(args.output)
+            return
         if action == 'Reuse it':
             next_step(args.output, args.role)
             return
@@ -400,7 +587,7 @@ def main():
         print(f"IPv4 profile changes on {device['name']}: {fields or 'none'}")
     if not confirm('Continue with this configuration and the listed static network changes?'):
         return
-    prepare_storage(selected)
+    prepare_storage(selected, erase_existing_storage=args.erase_existing_storage)
     for device, fields in changes:
         apply_network(device, fields)
     write_vars(args.output, values)

@@ -1,5 +1,6 @@
 import copy
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -62,9 +63,10 @@ class DiskSafetyTests(unittest.TestCase):
     def test_erasure_requires_exact_disk_specific_confirmation(self):
         execute = mock.Mock()
         with mock.patch.object(wizard, 'recheck_disk', return_value=self.disk), \
-                mock.patch.object(wizard, 'storage_signatures', return_value=['gpt']):
+                mock.patch.object(wizard, 'storage_signatures', return_value=['ceph_bluestore']):
             with self.assertRaisesRegex(ValueError, 'cancelled'):
-                wizard.prepare_storage(self.disk, ask=lambda _: 'yes', execute=execute)
+                wizard.prepare_storage(self.disk, ask=lambda _: 'yes', execute=execute,
+                                       erase_existing_storage=True)
         execute.assert_not_called()
 
     def test_disk_change_after_confirmation_blocks_writes(self):
@@ -81,8 +83,9 @@ class DiskSafetyTests(unittest.TestCase):
         del raw['children']
         execute = mock.Mock()
         with mock.patch.object(wizard, 'recheck_disk', side_effect=[self.disk, self.disk, raw]), \
-                mock.patch.object(wizard, 'storage_signatures', side_effect=[['gpt', 'ext4'], []]):
-            wizard.prepare_storage(self.disk, ask=lambda _: 'ERASE SERIAL', execute=execute)
+                mock.patch.object(wizard, 'storage_signatures', side_effect=[['gpt', 'zfs_member'], []]):
+            wizard.prepare_storage(self.disk, ask=lambda _: 'ERASE SERIAL', execute=execute,
+                                   erase_existing_storage=True)
         self.assertEqual(execute.call_args_list, [
             mock.call(['wipefs', '--all', '--backup', '--lock=yes', '--', '/dev/testdisk1']),
             mock.call(['wipefs', '--all', '--backup', '--lock=yes', '--', self.disk['stable_id']]),
@@ -145,7 +148,6 @@ class ConfigurationTests(unittest.TestCase):
                 mock.patch.object(wizard.subprocess, 'run') as run:
             wizard.next_step(Path('/tmp/join vars.yml'), 'join')
         arguments = run.call_args.args[0]
-        import json
         inputs = json.loads(arguments[-1])
         self.assertEqual(inputs['microcloud_node_role'], 'join')
         self.assertEqual(inputs['microcloud_vars_file'], '/tmp/join vars.yml')
@@ -155,6 +157,60 @@ class ConfigurationTests(unittest.TestCase):
     def test_nmcli_dns_list_separators(self):
         self.assertEqual(wizard.parse_dns('119.40.106.35 | 119.40.106.36\n192.168.0.1'),
                          ['119.40.106.35', '119.40.106.36', '192.168.0.1'])
+
+    def test_platform_apply_offers_management_vm_with_its_own_vars(self):
+        with tempfile.TemporaryDirectory() as directory:
+            variables = Path(directory) / 'reviewed management.yml'
+            variables.touch()
+            with mock.patch.object(wizard, 'choose', side_effect=['Apply bootstrap', 'Use an existing vars file']), \
+                    mock.patch.object(wizard, 'confirm', return_value=True), \
+                    mock.patch('builtins.input', return_value=str(variables)), \
+                    mock.patch.object(wizard.subprocess, 'run') as run:
+                wizard.next_step(Path('/tmp/host vars.yml'))
+            bootstrap, management = [call.args[0] for call in run.call_args_list]
+            self.assertIn(str(wizard.HERE / 'microcloud.yml'), bootstrap)
+            self.assertIn(str(wizard.HERE / 'microcloud-management' / 'provision.yml'), management)
+            self.assertEqual(json.loads(management[-1]), {'management_vars_file': str(variables)})
+
+    def test_generate_management_vars_uses_host_defaults(self):
+        import yaml
+
+        with tempfile.TemporaryDirectory() as directory:
+            host_vars = Path(directory) / 'host.yml'
+            output = Path(directory) / 'management.yml'
+            public_key = Path(directory) / 'management.pub'
+            public_key.write_text('ssh-ed25519 public-key operator\n')
+            host_vars.write_text('microcloud_egress_interface: wlo1\n'
+                                 'microcloud_member_interface: enp4s0\n'
+                                 'microcloud_member_address: 192.168.0.28/24\n')
+            with mock.patch('builtins.input', side_effect=[str(public_key)] + [''] * 8), \
+                    mock.patch.object(wizard, 'run', side_effect=[
+                        'fingerprint', '[{"ifname":"wlo1"},{"ifname":"enp4s0"}]', '192.168.1.1']), \
+                    mock.patch.object(wizard, 'confirm', return_value=True):
+                self.assertTrue(wizard.generate_management_vars(host_vars, output))
+            values = yaml.safe_load(output.read_text())
+            self.assertEqual(values['management_ssh_public_key'], 'ssh-ed25519 public-key')
+            self.assertEqual(values['management_lxd_address'], '192.168.0.28')
+            self.assertEqual(values['management_workload_gateway'], '172.28.241.1')
+            self.assertEqual(values['management_egress_gateway'], '192.168.1.1')
+
+    def test_missing_management_public_key_can_be_recovered_without_replacing_private_key(self):
+        with tempfile.TemporaryDirectory() as directory:
+            host_vars = Path(directory) / 'host.yml'
+            private_key = Path(directory) / 'management'
+            public_key = private_key.with_suffix('.pub')
+            host_vars.write_text('{}\n')
+            private_key.write_text('existing private key')
+            with mock.patch('builtins.input', return_value=str(public_key)), \
+                    mock.patch.object(wizard, 'confirm', return_value=True), \
+                    mock.patch.object(wizard, 'run', side_effect=['ssh-ed25519 recovered', 'fingerprint', '[]']) as run, \
+                    mock.patch.object(wizard.subprocess, 'run') as execute:
+                with self.assertRaisesRegex(ValueError, 'Unknown or unsupported host interface'):
+                    wizard.generate_management_vars(host_vars, Path(directory) / 'management.yml')
+            run.assert_any_call(['ssh-keygen', '-y', '-f', str(private_key)])
+            execute.assert_not_called()
+            self.assertEqual(private_key.read_text(), 'existing private key')
+            self.assertEqual(public_key.read_text(), 'ssh-ed25519 recovered\n')
 
     def test_network_defaults_accept_actual_nmcli_dns_format(self):
         device = dict(name='br0', profile='uuid', addresses=['192.168.0.13/24'])
@@ -189,6 +245,29 @@ class ConfigurationTests(unittest.TestCase):
                 wizard.apply_network(device, {'method': 'manual'})
             self.assertIn(mock.call(['nmcli', 'connection', 'modify', 'uuid', 'uuid', 'ipv4.method', 'auto']),
                           execute.call_args_list)
+
+    def test_network_reapply_rejects_profile_that_stays_on_dhcp(self):
+        device = dict(name='enp4s0', profile='uuid')
+        with mock.patch.object(wizard, 'run', side_effect=['auto', 'uuid', 'auto']), \
+                mock.patch.object(wizard, 'repair_netplan_dhcp', return_value=False), \
+                mock.patch.object(wizard, 'privileged') as execute:
+            with self.assertRaisesRegex(ValueError, 'did not retain a manual IPv4 profile'):
+                wizard.apply_network(device, {'method': 'manual'})
+        execute.assert_any_call(
+            ['nmcli', 'connection', 'modify', 'uuid', 'uuid', 'ipv4.method', 'auto'])
+
+    def test_netplan_dhcp_repair_rolls_back_if_profile_stays_on_dhcp(self):
+        device = dict(name='enp4s0', profile='uuid')
+        filename = '/run/NetworkManager/system-connections/netplan-enp4s0.nmconnection'
+        with mock.patch.object(wizard.shutil, 'which', return_value='/usr/sbin/netplan'), \
+                mock.patch.object(wizard, 'run', return_value=f'uuid:{filename}'), \
+                mock.patch.object(wizard, 'manual_profile_active', return_value=False), \
+                mock.patch.object(wizard, 'privileged', return_value='true') as execute:
+            self.assertFalse(wizard.repair_netplan_dhcp(device))
+        set_command = ['netplan', 'set', '--origin-hint', '99-devsetups-microcloud-enp4s0']
+        execute.assert_any_call(set_command + ['ethernets.enp4s0.dhcp4=false'])
+        execute.assert_any_call(set_command + ['ethernets.enp4s0.dhcp4=null'])
+        execute.assert_any_call(['nmcli', 'connection', 'load', filename])
 
 
 if __name__ == '__main__':

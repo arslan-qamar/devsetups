@@ -80,8 +80,12 @@ the wizard; it never unmounts a system or data filesystem automatically.
 
 A dirty eligible disk requires typing `ERASE <serial>` before its partition and
 filesystem signatures are removed. The disk identity and usage are rechecked
-before erasure. Existing ZFS/Ceph storage takes recovery/adoption instead. An
-already raw disk such as the prepared 980 PRO is inspected and left untouched.
+before erasure. For a retired ZFS/Ceph disk whose data you intend to discard,
+run `bash host/bootstrap-microcloud.sh --erase-existing-storage` and choose
+**Configure again** if prompted. The option also works with
+`host/bootstrap-microcloud-join.sh`. Confirm that the disk is no longer used
+by its pool or cluster before entering the erase token. An already raw disk
+such as the prepared 980 PRO is inspected and left untouched.
 The result is a raw disk, **not an ext4/NTFS format**: MicroCloud creates ZFS later
 at initialization. `wipefs --backup` saves signature bytes in the privileged
 user's home; these are not recoverable copies of the disk's data.
@@ -98,6 +102,17 @@ or `microcloud.join.vars.yml` for joining mode automatically and
 keeps a timestamped copy before replacing an existing file. These vars contain
 no credentials. After the confirmed disk/network preparation, choose to finish
 without running the playbook, run read-only preflight, preview or apply bootstrap.
+After a successful platform bootstrap, the wizard offers to provision the
+management VM. For an already prepared host, choose **Reuse it** and then
+**Provision management VM**. Both paths ask you to confirm the host routing and
+firewall changes and offer to generate a management vars file or use an existing
+one. Choose **Generate management VM settings** to save the file without
+provisioning. The generator asks for a dedicated Ed25519 public key file and
+offers to generate a key pair if it is missing. If the private key already
+exists, it offers to recover the public key from it. It uses the saved
+MicroCloud network settings as editable defaults.
+The [standalone provisioning playbook](microcloud-management/provision.yml)
+is still available.
 Sudo authentication happens in your terminal when needed.
 Existing files can also be reused without repeating disk preparation.
 
