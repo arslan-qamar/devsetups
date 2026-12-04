@@ -42,6 +42,32 @@
         enabled: true
         state: started
 
+    - name: Preload VXLAN before iproute2 probes the Ubuntu FAN attribute version
+      ansible.builtin.command:
+        argv: [modprobe, vxlan]
+      changed_when: false
+
+    - name: Persist VXLAN loading for the no-MicroOVN FAN fallback
+      ansible.builtin.copy:
+        dest: /etc/modules-load.d/devsetups-microcloud-network.conf
+        content: "vxlan\n"
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Check that the loaded kernel exposes its FAN mapping attribute
+      ansible.builtin.stat:
+        path: /proc/sys/net/fan/IFLA_VXLAN_FAN_MAP
+      register: microcloud_fan_attribute
+
+    - name: Require FAN support for this bootstrap's no-MicroOVN topology
+      ansible.builtin.assert:
+        that: microcloud_fan_attribute.stat.exists
+        fail_msg: >-
+          The loaded kernel does not expose Ubuntu FAN support after loading vxlan.
+          This no-MicroOVN topology cannot proceed; select a compatible kernel/networking design.
+      when: not ansible_check_mode
+
     - name: Detect hardware virtualization for a compute-only joining node
       ansible.builtin.command:
         argv: [grep, -m1, -o, -E, 'vmx|svm', /proc/cpuinfo]

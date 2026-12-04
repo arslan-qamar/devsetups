@@ -169,6 +169,22 @@ maintenance operation. Ceph and OVN are omitted for this local-storage design.
 Rerunning before initialization rechecks the host and leaves installed versions
 alone, while retaining a fresh configuration snapshot.
 
+MicroCloud 2.x automatically creates an Ubuntu FAN bridge when MicroOVN is
+omitted; skipping OVN does not leave networking unconfigured. Dependency setup
+loads `vxlan` before its first use and persists it across boots. This lets
+iproute2 see `/proc/sys/net/fan/IFLA_VXLAN_FAN_MAP` before forming its request.
+Otherwise an initial request can use legacy attribute 33 while a newer kernel
+expects another value, producing `binary attribute size out of range`.
+Preflight stops if the kernel's FAN attribute is unavailable. This check does
+not guarantee compatibility with every kernel/iproute2 combination; see the
+[upstream FAN issue](https://github.com/canonical/lxd/issues/16714).
+
+After initialization, inspect `lxc network show lxdfan0`. FAN's underlay may be
+selected from the default route rather than the MicroCloud member interface.
+Confirm it is reachable between all members and fits the intended firewall/
+routing policy. A later replacement with another workload network is a separate
+platform change, not an effect of skipping OVN.
+
 On a fresh host, snapd may be running before its initial seeding completes. Both
 modes wait up to five minutes for `snap wait system seed.loaded` before component
 installation; a short remaining device-registration race is retried only for
@@ -227,6 +243,23 @@ its restricted credentials and Wi-Fi-only internet routing remain subsequent
 stages in the [implementation plan](../docs/plans/2026-12-03-microcloud-platform-implementation-plan.md).
 
 ## Recovery and fresh reinstalls
+
+If initialization fails after peers join, inspect both `microcloud cluster list`
+and `lxc cluster list` before retrying anything. They may already be clustered,
+while network/pool definitions were rolled back. Do not blindly rerun `init`,
+bootstrap or disk preparation: initialization can leave ZFS signatures behind
+even when `lxc storage list` is empty. Inventory native ZFS pools/import
+candidates and preserve them through an explicit recovery review.
+
+The 2026-12-04 two-VM lab hit this failure before its default profile was written.
+After VXLAN preloading, `lxdfan0` was created on both existing members with the
+original `192.168.121.0/24` underlay. The rollback had marked each native ZFS
+`local` pool destroyed; they were recovered by their verified per-disk GUIDs,
+without formatting. LXD's logical `local` pool now uses the new empty dataset
+`local/microcloud` on each native pool, preserving the recovered old contents.
+The default root/NIC profile and per-member image/backup volumes were completed.
+This records that lab's recovery, not a generic instruction to import arbitrary
+destroyed pools or bypass storage preflight. Review actual state per recovery.
 
 Configuration snapshots contain addresses/routes, libvirt network definitions,
 firewall rules and NetworkManager profiles. Restore only the affected settings

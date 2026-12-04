@@ -67,6 +67,12 @@ else
   fail 'KVM device missing; configure host virtualization first.'
 fi
 
+if [[ -r /proc/sys/net/fan/IFLA_VXLAN_FAN_MAP ]]; then
+  pass "Ubuntu FAN attribute is available: $(cat /proc/sys/net/fan/IFLA_VXLAN_FAN_MAP)"
+else
+  fail 'Ubuntu FAN mapping attribute is unavailable. Load vxlan through dependency setup before using the no-MicroOVN topology.'
+fi
+
 if disk=$(readlink -e -- "$storage_device") && [[ -b $disk ]]; then
   printf '\nStorage: %s -> %s\n' "$storage_device" "$disk"
   if types=$(lsblk -nr -o TYPE -- "$disk"); then

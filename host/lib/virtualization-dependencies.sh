@@ -79,6 +79,8 @@ microcloud_host_dependencies_needed() {
     command -v "$tool" >/dev/null 2>&1 || return 0
   done
   systemctl is-active --quiet snapd.socket || return 0
+  # iproute2 must see the kernel's FAN attribute before its first VXLAN request.
+  [[ -r /proc/sys/net/fan/IFLA_VXLAN_FAN_MAP ]] || return 0
   if [[ $node_role == platform ]]; then
     has_vagrant_libvirt_plugin || return 0
     groups=$(id -nG "$VAGRANT_USER") || return 0
