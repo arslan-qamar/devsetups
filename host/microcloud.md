@@ -169,6 +169,15 @@ maintenance operation. Ceph and OVN are omitted for this local-storage design.
 Rerunning before initialization rechecks the host and leaves installed versions
 alone, while retaining a fresh configuration snapshot.
 
+On a fresh host, snapd may be running before its initial seeding completes. Both
+modes wait up to five minutes for `snap wait system seed.loaded` before component
+installation; a short remaining device-registration race is retried only for
+the specific "device not yet seeded or device model not acknowledged" error.
+Other installation failures stop immediately. If seeding times out, inspect
+`sudo snap changes` and `sudo journalctl -u snapd.service` and rerun after fixing
+the reported issue. Check-mode previews skip the wait. The seed timeout can be
+overridden with `microcloud_snap_seed_timeout` in host inputs.
+
 ## Initialization is a separate operator stage
 
 ### Joining node

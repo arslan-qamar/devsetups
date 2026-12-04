@@ -6,6 +6,10 @@
       Select the OS-compatible stable pair and set microcloud_release_choice_confirmed=true
       in the reviewed host vars. Newest global stable releases may require an OS upgrade.
 
+- name: Require seeded snapd before the component installation stage
+  ansible.builtin.import_tasks: snap_ready.yml
+  when: not ansible_check_mode
+
 - name: Ensure the protected host backup parent directory exists
   ansible.builtin.file:
     path: "{{ microcloud_backup_root }}"
@@ -57,7 +61,15 @@
   loop: "{{ microcloud_snap_inventory.results }}"
   when: item.rc != 0 and not ansible_check_mode
   register: microcloud_snap_install
-  changed_when: true
+  changed_when: microcloud_snap_install.rc == 0
+  until: >-
+    microcloud_snap_install.rc == 0 or
+    'device not yet seeded or device model not acknowledged' not in
+    (microcloud_snap_install.stderr | default(''))
+  retries: 12
+  delay: 5
+  loop_control:
+    label: "{{ item.item.name }} ({{ item.item.channel }})"
 
 - name: Inspect component refresh holds
   ansible.builtin.command: snap list

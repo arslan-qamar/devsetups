@@ -1,0 +1,23 @@
+---
+- name: Wait for snapd's initial seeding before installing component snaps
+  ansible.builtin.command:
+    argv:
+      - timeout
+      - --kill-after=5s
+      - "{{ microcloud_snap_seed_timeout | default(300) | int }}"
+      - snap
+      - wait
+      - system
+      - seed.loaded
+  register: microcloud_snap_seed_ready
+  changed_when: false
+  failed_when: false
+
+- name: Stop before snap installation if initial seeding did not finish
+  ansible.builtin.assert:
+    that: microcloud_snap_seed_ready.rc == 0
+    fail_msg: >-
+      Snapd did not finish initial seeding within {{ microcloud_snap_seed_timeout | default(300) }} seconds.
+      No component installation was attempted. Inspect sudo snap changes and
+      sudo journalctl -u snapd.service, then rerun bootstrap. Probe error:
+      {{ microcloud_snap_seed_ready.stderr | default('') }}
