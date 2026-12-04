@@ -1,0 +1,226 @@
+---
+# Independent libvirt guest; run on the platform host, never a compute joiner.
+- name: Provision the independent MicroCloud management VM
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ management_vars_file | default('management.vars.yml') }}"
+  vars:
+    management_name: microcloud-management
+    management_bridge: mc-mgmt
+    management_mac: '52:54:00:28:24:02'
+    management_root: /var/lib/libvirt/images/microcloud-management
+    management_image_url: https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img
+    management_image_sha256: 04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94
+  tasks:
+    - name: Require explicit network and access inputs
+      ansible.builtin.assert:
+        that:
+          - management_ssh_public_key is match('ssh-ed25519 ')
+          - management_egress_interface is match('^[a-zA-Z0-9_.-]+$')
+          - management_egress_gateway is match('^[0-9.]+$')
+          - management_lxd_address is match('^[0-9.]+$')
+          - management_workload_cidr is match('^[0-9./]+$')
+          - management_workload_bridge is match('^[a-zA-Z0-9_.-]+$')
+          - management_workload_egress_interface is match('^[a-zA-Z0-9_.-]+$')
+          - management_workload_gateway is match('^[0-9.]+$')
+    - name: Set protected backup path
+      ansible.builtin.set_fact:
+        management_backup: "/var/backups/devsetups-microcloud/management-{{ now(utc=true, fmt='%Y%m%dT%H%M%SZ') }}"
+    - name: Create protected backup directory
+      ansible.builtin.file:
+        path: "{{ management_backup }}"
+        state: directory
+        mode: '0700'
+    - name: Capture existing host networking before changes
+      ansible.builtin.command:
+        argv: "{{ item.argv }}"
+      loop:
+        - {name: nftables, argv: [nft, list, ruleset]}
+        - {name: iptables, argv: [iptables-save]}
+        - {name: rules, argv: [ip, rule, show]}
+        - {name: routes, argv: [ip, route, show, table, all]}
+      register: management_network_backup
+      changed_when: false
+    - name: Save existing networking snapshots
+      ansible.builtin.copy:
+        content: "{{ item.stdout }}\n"
+        dest: "{{ management_backup }}/{{ item.item.name }}.txt"
+        mode: '0600'
+      loop: "{{ management_network_backup.results }}"
+      no_log: true
+    - name: Install cloud image provisioning tools
+      ansible.builtin.apt:
+        name: [virtinst, genisoimage, qemu-utils, curl, nftables]
+        state: present
+        update_cache: true
+    - name: Create protected image directory
+      ansible.builtin.file:
+        path: "{{ management_root }}"
+        state: directory
+        mode: '0711'
+    - name: Download the pinned Ubuntu image
+      ansible.builtin.get_url:
+        url: "{{ management_image_url }}"
+        dest: "{{ management_root }}/base.img"
+        checksum: "sha256:{{ management_image_sha256 }}"
+        mode: '0644'
+    - name: Create independent root disk once
+      ansible.builtin.command:
+        argv: [qemu-img, create, -f, qcow2, -F, qcow2, -b, "{{ management_root }}/base.img", "{{ management_root }}/root.qcow2", 32G]
+        creates: "{{ management_root }}/root.qcow2"
+    - name: Write the dedicated network definition
+      ansible.builtin.copy:
+        dest: "{{ management_root }}/network.xml"
+        mode: '0644'
+        content: |
+          <network>
+            <name>microcloud-management</name>
+            <forward mode='nat' dev='{{ management_egress_interface }}'/>
+            <bridge name='{{ management_bridge }}' stp='on' delay='0'/>
+            <dns enable='no'/>
+            <ip address='172.28.240.1' netmask='255.255.255.0'>
+              <dhcp><host mac='{{ management_mac }}' name='{{ management_name }}' ip='172.28.240.2'/></dhcp>
+            </ip>
+          </network>
+    - name: Inspect existing libvirt networks
+      ansible.builtin.command: virsh -c qemu:///system net-list --all --name
+      register: management_networks
+      changed_when: false
+    - name: Define private network once
+      ansible.builtin.command: "virsh -c qemu:///system net-define {{ management_root }}/network.xml"
+      when: "'microcloud-management' not in management_networks.stdout_lines"
+    - name: Autostart private network
+      ansible.builtin.command: virsh -c qemu:///system net-autostart microcloud-management
+      changed_when: false
+    - name: Inspect running networks
+      ansible.builtin.command: virsh -c qemu:///system net-list --name
+      register: management_active_networks
+      changed_when: false
+    - name: Start private network
+      ansible.builtin.command: virsh -c qemu:///system net-start microcloud-management
+      when: "'microcloud-management' not in management_active_networks.stdout_lines"
+    - name: Write management cloud-init
+      ansible.builtin.copy:
+        dest: "{{ management_root }}/user-data"
+        mode: '0600'
+        content: |
+          #cloud-config
+          hostname: microcloud-management
+          ssh_pwauth: false
+          disable_root: true
+          users:
+            - name: platform-admin
+              groups: [sudo]
+              sudo: ['ALL=(ALL) NOPASSWD:ALL']
+              shell: /bin/bash
+              lock_passwd: true
+              ssh_authorized_keys: [{{ management_ssh_public_key | to_json }}]
+          package_update: true
+          packages: [curl, git, jq, unzip, python3, openssl, ca-certificates, libicu74]
+          write_files:
+            - path: /etc/sysctl.d/90-management-ipv6.conf
+              content: |
+                net.ipv6.conf.all.disable_ipv6=1
+                net.ipv6.conf.default.disable_ipv6=1
+          runcmd:
+            - [sysctl, --system]
+    - name: Write fixed guest network
+      ansible.builtin.copy:
+        dest: "{{ management_root }}/network-config"
+        mode: '0600'
+        content: |
+          version: 2
+          ethernets:
+            management:
+              match: {macaddress: '{{ management_mac }}'}
+              set-name: eth0
+              addresses: [172.28.240.2/24]
+              routes: [{to: default, via: 172.28.240.1}]
+              nameservers: {addresses: [1.1.1.1, 8.8.8.8]}
+              dhcp6: false
+              accept-ra: false
+    - name: Write instance identity
+      ansible.builtin.copy:
+        dest: "{{ management_root }}/meta-data"
+        mode: '0600'
+        content: "instance-id: microcloud-management-v1\nlocal-hostname: microcloud-management\n"
+    - name: Create seed disk once
+      ansible.builtin.command:
+        argv: [genisoimage, -output, seed.iso, -volid, cidata, -joliet, -rock, user-data, meta-data, network-config]
+        chdir: "{{ management_root }}"
+        creates: "{{ management_root }}/seed.iso"
+    - name: Install host-owned routing and isolation service
+      ansible.builtin.template:
+        src: isolation.sh.j2
+        dest: /usr/local/sbin/microcloud-management-network
+        mode: '0700'
+    - name: Install routing service unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/microcloud-management-network.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=MicroCloud management guest routing and isolation
+          After=network-online.target libvirtd.service snap.lxd.daemon.service
+          Wants=network-online.target
+          Before=libvirt-guests.service
+          [Service]
+          Type=oneshot
+          ExecStart=/usr/local/sbin/microcloud-management-network
+          RemainAfterExit=yes
+          [Install]
+          WantedBy=multi-user.target
+    - name: Reapply guest routing when Wi-Fi reconnects
+      ansible.builtin.copy:
+        dest: /etc/NetworkManager/dispatcher.d/90-microcloud-management
+        mode: '0700'
+        content: |
+          #!/bin/sh
+          if [ "$1" = '{{ management_egress_interface }}' ]; then
+            case "$2" in up|down|dhcp4-change) systemctl --no-block restart microcloud-management-network.service ;; esac
+          fi
+    - name: Create LXD service extension directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/snap.lxd.daemon.service.d
+        state: directory
+        mode: '0755'
+    - name: Reapply the private workload route after LXD starts
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/snap.lxd.daemon.service.d/management-network.conf
+        mode: '0644'
+        content: |
+          [Service]
+          ExecStartPost=-/bin/systemctl --no-block restart microcloud-management-network.service
+    - name: Apply host-owned routing
+      ansible.builtin.systemd_service:
+        name: microcloud-management-network
+        daemon_reload: true
+        enabled: true
+        state: restarted
+    - name: Integrate the permitted paths with existing UFW policy
+      ansible.builtin.include_tasks: ufw-tasks.yml
+    - name: Inspect libvirt domains
+      ansible.builtin.command: virsh -c qemu:///system list --all --name
+      register: management_domains
+      changed_when: false
+    - name: Create management VM with exactly one NIC
+      ansible.builtin.command:
+        argv:
+          - virt-install
+          - --connect=qemu:///system
+          - --name=microcloud-management
+          - --memory=3072
+          - --vcpus=2
+          - --cpu=host-passthrough
+          - --os-variant=ubuntu24.04
+          - --import
+          - "--disk=path={{ management_root }}/root.qcow2,format=qcow2,bus=virtio"
+          - "--disk=path={{ management_root }}/seed.iso,device=cdrom"
+          - "--network=network=microcloud-management,model=virtio,mac={{ management_mac }}"
+          - --graphics=none
+          - --noautoconsole
+          - --autostart
+      when: "'microcloud-management' not in management_domains.stdout_lines"

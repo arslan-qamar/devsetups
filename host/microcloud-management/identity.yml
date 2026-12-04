@@ -1,0 +1,31 @@
+---
+- name: Create project identity inside the runner boundary
+  hosts: management
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Create private credential directory
+      ansible.builtin.file:
+        path: /home/gaspeep-release/.config/microcloud
+        state: directory
+        owner: gaspeep-release
+        group: gaspeep-release
+        mode: '0700'
+    - name: Generate client identity without exporting its private key
+      ansible.builtin.command:
+        argv: [openssl, req, -x509, -newkey, rsa:3072, -sha256, -nodes, -keyout, client.key, -out, client.crt, -days, '365', -subj, /CN=gaspeep-staging-lab-runner]
+        chdir: /home/gaspeep-release/.config/microcloud
+        creates: /home/gaspeep-release/.config/microcloud/client.crt
+      become_user: gaspeep-release
+      no_log: true
+    - name: Protect client key
+      ansible.builtin.file:
+        path: /home/gaspeep-release/.config/microcloud/client.key
+        mode: '0600'
+        owner: gaspeep-release
+        group: gaspeep-release
+    - name: Export only the public certificate to the platform administrator
+      ansible.builtin.fetch:
+        src: /home/gaspeep-release/.config/microcloud/client.crt
+        dest: "{{ management_client_public_certificate_dest }}"
+        flat: true

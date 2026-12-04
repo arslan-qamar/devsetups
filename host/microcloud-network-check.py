@@ -4,9 +4,11 @@ import ipaddress
 import json
 import subprocess
 import sys
+import argparse
 
 
-def validate(member, member_cidr, egress, egress_cidr, planned, addresses, routes):
+def validate(member, member_cidr, egress, egress_cidr, planned, addresses, routes, owned=None):
+    owned = {name: ipaddress.IPv4Network(cidr) for name, cidr in (owned or {}).items()}
     errors = []
     for interface, expected in ((member, member_cidr), (egress, egress_cidr)):
         expected = ipaddress.IPv4Interface(expected)
@@ -27,15 +29,24 @@ def validate(member, member_cidr, egress, egress_cidr, planned, addresses, route
         if destination == 'default':
             continue
         network = ipaddress.IPv4Network(destination, strict=False)
+        owner = owned.get(route.get('dev'))
+        if owner and route.get('protocol') == 'kernel' and network.subnet_of(owner):
+            continue
+        if owner == network and str(route.get('table')) == '240' and route.get('scope') == 'link' and not route.get('gateway'):
+            continue
+        if owned and str(route.get('table')) == '240' and route.get('type') == 'unreachable' and network in networks:
+            continue
         if network.prefixlen:
             existing.append(network)
     # Include assigned subnets even if their routes are missing or policy-routed.
     for device in addresses:
         for address in device.get('addr_info', []):
             if address['family'] == 'inet':
-                existing.append(ipaddress.IPv4Interface(
+                assigned = ipaddress.IPv4Interface(
                     f"{address['local']}/{address['prefixlen']}"
-                ).network)
+                ).network
+                if owned.get(device['ifname']) != assigned:
+                    existing.append(assigned)
     for network in networks:
         for other in set(existing):
             if network.overlaps(other):
@@ -44,13 +55,17 @@ def validate(member, member_cidr, egress, egress_cidr, planned, addresses, route
 
 
 def main():
-    if len(sys.argv) not in (5, 7):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--owned-networks', type=json.loads, default={})
+    parser.add_argument('inputs', nargs='+')
+    args = parser.parse_args()
+    if len(args.inputs) not in (4, 6):
         raise ValueError('Expected member/egress interface/CIDR pairs, optionally followed by two planned CIDRs')
-    member, member_cidr, egress, egress_cidr = sys.argv[1:5]
+    member, member_cidr, egress, egress_cidr = args.inputs[:4]
     addresses = json.loads(subprocess.check_output(['ip', '-j', '-4', 'address', 'show']))
     routes = json.loads(subprocess.check_output(['ip', '-j', '-4', 'route', 'show', 'table', 'all']))
     errors = validate(member, member_cidr, egress, egress_cidr,
-                      sys.argv[5:], addresses, routes)
+                      args.inputs[4:], addresses, routes, owned=args.owned_networks)
     if errors:
         print('\n'.join(errors), file=sys.stderr)
         return 1

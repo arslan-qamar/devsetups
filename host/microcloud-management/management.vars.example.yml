@@ -1,0 +1,11 @@
+---
+# Run inside test_vm for the rehearsal. Physical host requires its own reviewed inputs.
+management_ssh_public_key: 'ssh-ed25519 REPLACE_WITH_DEDICATED_OPERATOR_PUBLIC_KEY'
+management_egress_interface: ens7
+management_egress_gateway: 192.168.121.1
+management_lxd_address: 192.168.0.14
+management_workload_cidr: 240.0.0.0/8
+management_workload_bridge: lxdfan0
+management_workload_gateway: 240.252.0.1
+management_workload_egress_interface: ens7
+management_cluster_peer_addresses: [192.168.0.14, 192.168.0.27]

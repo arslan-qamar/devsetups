@@ -1,0 +1,29 @@
+---
+- name: Delegate restricted project resources from the platform administration context
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ platform_vars_file | default('microcloud-platform.vars.yml') }}"
+  tasks:
+    - name: Inspect projects
+      ansible.builtin.command: lxc project list --format=json
+      register: platform_projects
+      changed_when: false
+    - name: Create project with isolated profiles and volumes
+      ansible.builtin.command:
+        argv: [lxc, project, create, "{{ item.name }}", -c, features.networks=false, -c, features.images=true, -c, features.profiles=true, -c, features.storage.volumes=true]
+      loop: "{{ microcloud_projects }}"
+      when: item.name not in (platform_projects.stdout | from_json | map(attribute='name') | list)
+    - name: Configure project restrictions and budgets
+      ansible.builtin.command:
+        argv: [lxc, query, -X, PATCH, "/1.0/projects/{{ item.name }}", -d, "{{ {'config': item.config} | to_json }}"]
+      loop: "{{ microcloud_projects }}"
+      changed_when: false
+    - name: Install project-owned default profile
+      ansible.builtin.command:
+        argv: [lxc, profile, edit, default, --project, "{{ item.name }}"]
+        stdin: "{{ {'description': 'Platform-owned restricted workload defaults', 'config': {}, 'devices': {'root': {'type': 'disk', 'path': '/', 'pool': item.pool, 'size': item.root_size}, 'eth0': {'type': 'nic', 'network': item.network, 'name': 'eth0'}}} | to_json }}"
+      loop: "{{ microcloud_projects }}"
+      changed_when: false

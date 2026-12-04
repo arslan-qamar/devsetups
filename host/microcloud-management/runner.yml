@@ -1,0 +1,9 @@
+---
+- name: Configure the dedicated project runner
+  hosts: management
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Install deployment runner
+      ansible.builtin.include_role:
+        name: "{{ playbook_dir }}/../../roles/github_actions_runner"

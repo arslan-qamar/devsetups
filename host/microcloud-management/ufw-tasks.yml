@@ -1,0 +1,27 @@
+---
+# nftables accept verdicts cannot override an existing UFW deny verdict.
+- name: Inspect UFW configuration without changing its enabled state
+  ansible.builtin.stat:
+    path: /etc/ufw/ufw.conf
+  register: management_ufw_file
+- name: Read UFW configuration
+  ansible.builtin.slurp:
+    src: /etc/ufw/ufw.conf
+  register: management_ufw_config
+  when: management_ufw_file.stat.exists
+- name: Allow only the platform-owned paths through existing UFW policy
+  ansible.builtin.command:
+    argv: "{{ item }}"
+  loop:
+    - [ufw, allow, in, on, '{{ management_bridge }}', proto, tcp, from, 172.28.240.2, to, '{{ management_lxd_address }}', port, '8443', comment, devsetups-microcloud-api]
+    - [ufw, allow, in, on, '{{ management_workload_bridge }}', proto, udp, from, '{{ management_workload_cidr }}', to, '{{ management_workload_gateway }}', port, '53', comment, devsetups-workload-dns]
+    - [ufw, allow, in, on, '{{ management_workload_bridge }}', proto, tcp, from, '{{ management_workload_cidr }}', to, '{{ management_workload_gateway }}', port, '53', comment, devsetups-workload-dns]
+    - [ufw, allow, in, on, '{{ management_workload_bridge }}', proto, udp, to, any, port, '67', comment, devsetups-workload-dhcp]
+    - [ufw, route, allow, in, on, '{{ management_bridge }}', out, on, '{{ management_egress_interface }}', from, 172.28.240.2, to, any, comment, devsetups-management-egress]
+    - [ufw, route, allow, in, on, '{{ management_bridge }}', out, on, '{{ management_workload_bridge }}', proto, tcp, from, 172.28.240.2, to, '{{ management_workload_cidr }}', port, '6443', comment, devsetups-management-k3s]
+    - [ufw, route, allow, in, on, '{{ management_workload_bridge }}', out, on, '{{ management_workload_egress_interface }}', from, '{{ management_workload_cidr }}', to, any, comment, devsetups-workload-egress]
+  register: management_ufw_rule
+  changed_when: "'Skipping adding existing rule' not in management_ufw_rule.stdout"
+  when:
+    - management_ufw_file.stat.exists
+    - "'ENABLED=yes' in (management_ufw_config.content | b64decode)"

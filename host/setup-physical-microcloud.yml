@@ -1,0 +1,17 @@
+---
+- ansible.builtin.import_playbook: microcloud-dependencies.yml
+- ansible.builtin.import_playbook: microcloud.yml
+- ansible.builtin.import_playbook: initialize-microcloud.yml
+- ansible.builtin.import_playbook: microcloud-platform.yml
+- ansible.builtin.import_playbook: microcloud-management/tools.yml
+- ansible.builtin.import_playbook: microcloud-management/runner.yml
+- ansible.builtin.import_playbook: microcloud-management/identity.yml
+- name: Register only the project runner public certificate
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Delegate the runner certificate to its project
+      ansible.builtin.command:
+        argv: [/snap/bin/lxc, config, trust, add, "{{ management_client_public_certificate_dest }}", --restricted, --projects, gaspeep-staging, --name, gaspeep-staging-main-host-runner]

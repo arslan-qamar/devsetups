@@ -1,0 +1,34 @@
+---
+- name: Bound ZFS cache alongside existing libvirt workloads
+  ansible.builtin.copy:
+    dest: /etc/modprobe.d/devsetups-microcloud-zfs.conf
+    content: "options zfs zfs_arc_max=8589934592\n"
+    mode: '0644'
+- name: Load ZFS with an 8 GiB ARC budget
+  ansible.builtin.command: modprobe zfs zfs_arc_max=8589934592
+  changed_when: false
+- name: Set the running ZFS ARC budget if ZFS was already loaded
+  ansible.builtin.shell: echo 8589934592 > /sys/module/zfs/parameters/zfs_arc_max
+  changed_when: false
+- name: Persist the ARC budget after early module loading
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/microcloud-zfs-memory.service
+    mode: '0644'
+    content: |
+      [Unit]
+      Description=Bound MicroCloud ZFS memory alongside libvirt workloads
+      After=systemd-modules-load.service
+      Before=snap.lxd.daemon.service
+      [Service]
+      Type=oneshot
+      ExecStart=/sbin/modprobe zfs
+      ExecStart=/bin/sh -c 'echo 8589934592 > /sys/module/zfs/parameters/zfs_arc_max'
+      RemainAfterExit=yes
+      [Install]
+      WantedBy=multi-user.target
+- name: Enable the persistent ARC budget
+  ansible.builtin.systemd_service:
+    name: microcloud-zfs-memory
+    daemon_reload: true
+    enabled: true
+    state: started

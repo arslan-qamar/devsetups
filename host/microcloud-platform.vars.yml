@@ -1,0 +1,28 @@
+---
+microcloud_projects:
+  - name: gaspeep-staging
+    pool: local
+    network: mc-workloads
+    root_size: 20GiB
+    config:
+      restricted: 'true'
+      restricted.devices.disk: managed
+      restricted.devices.nic: managed
+      restricted.devices.proxy: block
+      restricted.devices.gpu: block
+      restricted.devices.pci: block
+      restricted.devices.unix-block: block
+      restricted.devices.unix-char: block
+      restricted.containers.privilege: unprivileged
+      restricted.containers.nesting: block
+      restricted.containers.lowlevel: block
+      restricted.virtual-machines.lowlevel: block
+      restricted.networks.access: mc-workloads
+      # Local ZFS volumes require VM placement on the volume's member.
+      restricted.cluster.target: allow
+      limits.containers: '0'
+      limits.virtual-machines: '2'
+      limits.instances: '2'
+      limits.cpu: '4'
+      limits.memory: 6GiB
+      limits.disk: 60GiB

@@ -1,0 +1,40 @@
+---
+# Explicit one-time initialization; the bootstrap playbook itself remains read-only for disks.
+- name: Initialize the approved single-member physical platform
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: false
+  vars_files:
+    - microcloud.vars.yml
+  tasks:
+    - name: Verify the exact approved storage identity
+      ansible.builtin.command:
+        argv: [lsblk, -dn, -o, SERIAL, "{{ microcloud_storage_device }}"]
+      register: initialize_disk_serial
+      changed_when: false
+    - name: Require the reviewed serial and hostname
+      ansible.builtin.assert:
+        that:
+          - initialize_disk_serial.stdout | trim == microcloud_initialize_storage_serial
+          - microcloud_initialize_storage_serial == 'S5GXNX0T245929W'
+          - microcloud_initialize_system_name == 'main-host'
+    - name: Recheck raw disk and host inputs immediately before initialization
+      ansible.builtin.command:
+        argv: [bash, "{{ playbook_dir }}/microcloud-preflight.sh", --storage-device, "{{ microcloud_storage_device }}", --member-interface, "{{ microcloud_member_interface }}", --egress-interface, "{{ microcloud_egress_interface }}"]
+      changed_when: false
+    - name: Apply the platform ZFS memory budget
+      ansible.builtin.include_tasks: microcloud-memory-tasks.yml
+    - name: Initialize only this host using the explicitly approved raw disk
+      ansible.builtin.command:
+        argv: [/snap/bin/microcloud, preseed]
+        stdin: "{{ {'initiator_address': '192.168.0.13', 'systems': [{'name': microcloud_initialize_system_name, 'address': '192.168.0.13', 'storage': {'local': {'path': microcloud_storage_device, 'wipe': false}}}]} | to_nice_yaml }}"
+      async: 900
+      poll: 5
+    - name: Create the platform-owned IPv4 workload bridge
+      ansible.builtin.command:
+        argv: [/snap/bin/lxc, network, create, mc-workloads, ipv4.address=172.28.241.1/24, ipv4.nat=true, ipv6.address=none]
+    - name: Reapply the management route now that the workload bridge exists
+      ansible.builtin.systemd_service:
+        name: microcloud-management-network
+        state: restarted

@@ -1,0 +1,28 @@
+---
+- ansible.builtin.import_playbook: microcloud-management/provision.yml
+- name: Apply the persistent memory budget and inspect the physical platform
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Apply the platform ZFS memory budget
+      ansible.builtin.include_tasks: microcloud-memory-tasks.yml
+    - name: Inspect nonsecret platform state
+      ansible.builtin.command:
+        argv: "{{ item }}"
+      loop:
+        - [/snap/bin/lxc, cluster, list]
+        - [/snap/bin/lxc, storage, list]
+        - [/snap/bin/lxc, network, list]
+        - [openssl, x509, -in, /var/snap/lxd/common/lxd/cluster.crt, -noout, -fingerprint, -sha256]
+        - [iptables, -S, FORWARD]
+        - [cat, /sys/module/zfs/parameters/zfs_arc_max]
+      register: physical_platform_status
+      changed_when: false
+    - name: Report nonsecret platform state
+      ansible.builtin.debug:
+        msg: "{{ item.stdout_lines }}"
+      loop: "{{ physical_platform_status.results }}"
+      loop_control:
+        label: "{{ item.item | join(' ') }}"

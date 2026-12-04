@@ -1,0 +1,46 @@
+---
+- name: Install pinned deployment tools in the management VM
+  hosts: management
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Fetch Terraform with upstream checksum verification
+      ansible.builtin.get_url:
+        url: https://releases.hashicorp.com/terraform/1.13.5/terraform_1.13.5_linux_amd64.zip
+        dest: /var/cache/terraform.zip
+        checksum: sha256:https://releases.hashicorp.com/terraform/1.13.5/terraform_1.13.5_SHA256SUMS
+        mode: '0644'
+    - name: Install Terraform
+      ansible.builtin.unarchive:
+        src: /var/cache/terraform.zip
+        dest: /usr/local/bin
+        remote_src: true
+        include: [terraform]
+    - name: Fetch kubectl checksum
+      ansible.builtin.uri:
+        url: https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl.sha256
+        return_content: true
+      register: management_kubectl_checksum
+    - name: Install kubectl
+      ansible.builtin.get_url:
+        url: https://dl.k8s.io/release/v1.35.0/bin/linux/amd64/kubectl
+        dest: /usr/local/bin/kubectl
+        checksum: "sha256:{{ management_kubectl_checksum.content | trim }}"
+        mode: '0755'
+    - name: Fetch Helm with upstream checksum verification
+      ansible.builtin.get_url:
+        url: https://get.helm.sh/helm-v3.19.0-linux-amd64.tar.gz
+        dest: /var/cache/helm.tar.gz
+        checksum: sha256:https://get.helm.sh/helm-v3.19.0-linux-amd64.tar.gz.sha256sum
+        mode: '0644'
+    - name: Unpack Helm
+      ansible.builtin.unarchive:
+        src: /var/cache/helm.tar.gz
+        dest: /var/cache
+        remote_src: true
+    - name: Install Helm
+      ansible.builtin.copy:
+        src: /var/cache/linux-amd64/helm
+        dest: /usr/local/bin/helm
+        remote_src: true
+        mode: '0755'

@@ -53,6 +53,27 @@ class NetworkCheckTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.validate(['172.28.240.1/24', '172.28.241.0/24'])
 
+    def test_accepts_owned_management_bridge_but_still_rejects_vpn_overlap(self):
+        self.addresses.append({'ifname': 'mc-mgmt', 'addr_info': [
+            {'family': 'inet', 'local': '172.28.240.1', 'prefixlen': 24}]})
+        self.routes.append({'dst': '172.28.240.0/24', 'dev': 'mc-mgmt', 'protocol': 'kernel'})
+        self.routes.append({'dst': '172.28.240.0/24', 'dev': 'mc-mgmt', 'table': '240', 'scope': 'link'})
+        self.routes.append({'dst': '172.28.241.0/24', 'table': '240', 'type': 'unreachable'})
+        arguments = ('br0', '192.168.0.13/24', 'wlo1', '192.168.1.254/24',
+                     ['172.28.240.0/24', '172.28.241.0/24'], self.addresses, self.routes)
+        owned = {'mc-mgmt': '172.28.240.0/24'}
+        self.assertEqual(network_check.validate(*arguments, owned=owned), [])
+        self.routes.append({'dst': '172.28.0.0/16', 'dev': 'tun0', 'table': 100})
+        self.assertTrue(network_check.validate(*arguments, owned=owned))
+
+    def test_owned_bridge_cannot_hide_an_unexpected_address(self):
+        self.addresses.append({'ifname': 'mc-mgmt', 'addr_info': [
+            {'family': 'inet', 'local': '172.28.241.1', 'prefixlen': 24}]})
+        errors = network_check.validate('br0', '192.168.0.13/24', 'wlo1', '192.168.1.254/24',
+            ['172.28.240.0/24', '172.28.241.0/24'], self.addresses, self.routes,
+            owned={'mc-mgmt': '172.28.240.0/24'})
+        self.assertTrue(errors)
+
 
 if __name__ == '__main__':
     unittest.main()
