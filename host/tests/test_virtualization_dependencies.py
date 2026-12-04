@@ -115,6 +115,36 @@ bootstrap_host_dependencies "$TEST_PROFILE"
         self.assertIn('vagrant: plugin install vagrant-libvirt',
                       self.run_profile('microcloud', plugin=False))
 
+    def test_join_installs_only_shared_tools_without_virtualization_stack(self):
+        log = self.run_profile('microcloud-join', plugin=False)
+        self.assertIn('host/microcloud-dependencies.yml', log)
+        self.assertIn('microcloud_node_role=join', log)
+        self.assertNotIn('/main.yml', log)
+        self.assertNotIn('vagrant:', log)
+        self.assertNotIn('--tags', log)
+
+    def test_join_dependency_detection_never_requires_libvirt_or_vagrant(self):
+        script = r'''
+source "$TEST_LIBRARY"
+command() {
+  if [[ $1 == -v ]]; then printf '%s\n' "$2" >> "$TEST_LOG"; return 0; fi
+  builtin command "$@"
+}
+systemctl() { return 0; }
+has_vagrant_libvirt_plugin() { echo forbidden >> "$TEST_LOG"; return 1; }
+microcloud_host_dependencies_needed join || true
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / 'commands'
+            subprocess.run(['bash', '-c', script], check=True,
+                           env=dict(os.environ, TEST_LIBRARY=str(LIBRARY), TEST_LOG=str(log)))
+            tools = log.read_text().splitlines()
+            self.assertIn('snap', tools)
+            self.assertNotIn('virsh', tools)
+            self.assertNotIn('vagrant', tools)
+            self.assertNotIn('qemu-system-x86_64', tools)
+            self.assertNotIn('forbidden', tools)
+
     def test_list_bypasses_dependency_bootstrap(self):
         with tempfile.TemporaryDirectory() as directory:
             python = Path(directory) / 'python3'

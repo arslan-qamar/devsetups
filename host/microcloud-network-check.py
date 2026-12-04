@@ -19,7 +19,7 @@ def validate(member, member_cidr, egress, egress_cidr, planned, addresses, route
             errors.append(f'{interface} does not have expected address {expected}')
 
     networks = [ipaddress.IPv4Network(cidr, strict=True) for cidr in planned]
-    if networks[0].overlaps(networks[1]):
+    if any(left.overlaps(right) for index, left in enumerate(networks) for right in networks[index + 1:]):
         errors.append('Management and workload subnets overlap')
     existing = []
     for route in routes:
@@ -44,13 +44,13 @@ def validate(member, member_cidr, egress, egress_cidr, planned, addresses, route
 
 
 def main():
-    if len(sys.argv) != 7:
-        raise ValueError('Expected member interface/CIDR, egress interface/CIDR, management/workload CIDRs')
-    member, member_cidr, egress, egress_cidr, management, workload = sys.argv[1:]
+    if len(sys.argv) not in (5, 7):
+        raise ValueError('Expected member/egress interface/CIDR pairs, optionally followed by two planned CIDRs')
+    member, member_cidr, egress, egress_cidr = sys.argv[1:5]
     addresses = json.loads(subprocess.check_output(['ip', '-j', '-4', 'address', 'show']))
     routes = json.loads(subprocess.check_output(['ip', '-j', '-4', 'route', 'show', 'table', 'all']))
     errors = validate(member, member_cidr, egress, egress_cidr,
-                      [management, workload], addresses, routes)
+                      sys.argv[5:], addresses, routes)
     if errors:
         print('\n'.join(errors), file=sys.stderr)
         return 1

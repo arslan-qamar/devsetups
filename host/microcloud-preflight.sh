@@ -5,7 +5,7 @@ set -uo pipefail
 usage() {
   cat <<'EOF'
 Usage: bash host/microcloud-preflight.sh --storage-device /dev/disk/by-id/ID \
-         [--member-interface br0] [--egress-interface wlo1]
+         [--member-interface br0] [--egress-interface wlo1] [--role platform|join]
 
 Run with sudo for the read-only disk signature probe. This script makes no
 changes. Exit 0: automated checks passed; 1: checks failed; 2: invalid input or
@@ -16,10 +16,11 @@ EOF
 storage_device=''
 member_interface='br0'
 egress_interface='wlo1'
+node_role=platform
 while (( $# )); do
   case "$1" in
     --help|-h) usage; exit 0 ;;
-    --storage-device|--member-interface|--egress-interface)
+    --storage-device|--member-interface|--egress-interface|--role)
       if (( $# < 2 )) || [[ -z $2 || $2 == --* ]]; then
         printf 'Missing value for %s\n' "$1" >&2
         exit 2
@@ -28,11 +29,16 @@ while (( $# )); do
         --storage-device) storage_device=$2 ;;
         --member-interface) member_interface=$2 ;;
         --egress-interface) egress_interface=$2 ;;
+        --role) node_role=$2 ;;
       esac
       shift 2 ;;
     *) printf 'Unknown option: %s\n' "$1" >&2; usage >&2; exit 2 ;;
   esac
 done
+if [[ $node_role != platform && $node_role != join ]]; then
+  echo '--role must be platform or join' >&2
+  exit 2
+fi
 
 if [[ $storage_device != /dev/disk/by-id/* || $storage_device == *-part[0-9]* ]]; then
   printf 'Specify a stable whole-disk path with --storage-device /dev/disk/by-id/ID.\n' >&2
@@ -40,7 +46,9 @@ if [[ $storage_device != /dev/disk/by-id/* || $storage_device == *-part[0-9]* ]]
 fi
 
 missing=0
-for tool in readlink lsblk wipefs ip nmcli virsh systemctl timeout awk snap ansible-playbook vagrant python3 qemu-system-x86_64 curl nft iptables-save ip6tables-save tar; do
+tools=(readlink lsblk wipefs ip nmcli systemctl timeout awk snap ansible-playbook python3 curl nft iptables-save ip6tables-save tar)
+if [[ $node_role == platform ]]; then tools+=(virsh vagrant qemu-system-x86_64); fi
+for tool in "${tools[@]}"; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     printf 'MISSING: %s (install prerequisites, then rerun)\n' "$tool" >&2
     missing=1
@@ -54,7 +62,7 @@ pass() { printf 'PASS: %s\n' "$*"; }
 
 printf 'Read-only MicroCloud host preflight\n'
 if [[ -c /dev/kvm ]]; then
-  pass 'KVM device exists; also verify the provisioning user has access.'
+  pass 'KVM device exists; LXD uses it through its service.'
 else
   fail 'KVM device missing; configure host virtualization first.'
 fi
@@ -111,7 +119,7 @@ for interface in "$member_interface" "$egress_interface"; do
 done
 
 printf '\nExisting host services\n'
-if ! timeout 10 virsh -c qemu:///system list --all; then
+if [[ $node_role == platform ]] && ! timeout 10 virsh -c qemu:///system list --all; then
   fail 'Cannot inventory system libvirt domains; check the service and permissions.'
 fi
 if routes=$(ip -4 route show default) && [[ -n $routes ]]; then

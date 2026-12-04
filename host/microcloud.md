@@ -6,13 +6,32 @@ preflight before any bootstrap changes, including in Ansible check mode.
 
 ## Configure this host
 
-Run the interactive setup from the repository root as your normal user:
+Choose the setup mode from the repository root as your normal user.
+
+For a **joining compute node**, such as `testbase_vm`:
+
+```shell
+bash host/bootstrap-microcloud-join.sh
+```
+
+For the **platform host** that also runs the independent libvirt management VM:
 
 ```shell
 bash host/bootstrap-microcloud.sh
 ```
 
-The wrapper first checks for QEMU/KVM, libvirt (`virsh`), Vagrant and its libvirt
+Both entrypoints reuse the wizard, disk preparation, static network setup,
+preflight, configuration backups and component snap installation. The mode
+reflects what tooling the machine needs, not an elected cluster leader role.
+
+Joining mode installs only the shared host tools and loads/persists the KVM
+kernel module. LXD supplies its VM runtime. It does not install system QEMU,
+libvirt, Vagrant, their plugins or a management VM, and does not require the
+login user to belong to `kvm`/`libvirt`. It writes `microcloud.join.vars.yml`,
+separate from the platform inputs. It does not allocate new management/workload
+subnets: the existing cluster supplies platform network configuration.
+
+The **platform** wrapper first checks for QEMU/KVM, libvirt (`virsh`), Vagrant and its libvirt
 plugin, Ansible/Python and the host inspection/network tools. If prerequisites
 are missing, it offers to install them using the shared
 `bootstrap_host_dependencies` helper also used by the Ubuntu image builder.
@@ -34,6 +53,9 @@ only prerequisites without opening the wizard:
 ```shell
 bash host/bootstrap-microcloud.sh --dependencies-only
 ```
+
+Use the same `--dependencies-only` or read-only `--list` options on the joining
+entrypoint. The common wrapper also accepts `--role platform|join` explicitly.
 
 The wizard lists available whole disks by model, size and serial, then prompts
 for the member/private communication interface and the management VM's internet
@@ -71,7 +93,8 @@ reapplied in place; a failed reapply attempts to restore the previous profile.
 Use a local console when changing networking. This selection does not yet create
 the management VM, its bridge, firewall policy or Wi-Fi-specific routing.
 
-The wizard writes [microcloud.vars.yml](microcloud.vars.yml) automatically and
+The wizard writes [microcloud.vars.yml](microcloud.vars.yml) for platform mode
+or `microcloud.join.vars.yml` for joining mode automatically and
 keeps a timestamped copy before replacing an existing file. These vars contain
 no credentials. After the confirmed disk/network preparation, choose to finish
 without running the playbook, run read-only preflight, preview or apply bootstrap.
@@ -147,6 +170,30 @@ Rerunning before initialization rechecks the host and leaves installed versions
 alone, while retaining a fresh configuration snapshot.
 
 ## Initialization is a separate operator stage
+
+### Joining node
+
+After the joining-node bootstrap succeeds, compare `snap list microcloud lxd`
+with the existing member. The versions must match before joining; matching
+tracks alone do not prove matching revisions. Use a unique hostname and fixed
+address on the same discovery subnet, allow the required multicast/service
+traffic, and give the joining node its own raw storage disk. The existing
+member must have a live `microcloud init` discovery session, or run
+`sudo microcloud add` there if initialization has already completed.
+
+On the joining node:
+
+```shell
+sudo microcloud join
+```
+
+Do not run `microcloud init` on the joining node. Enter the passphrase from the
+existing member and finish the prompts on both sides. The bootstrap never
+captures join passphrases or joins automatically. The current component set
+omits Ceph/OVN; a cluster using additional services needs matching services on
+the joining node. Local storage remains per-member and is not replicated.
+
+### Platform initialization
 
 Do not initialize until the local managed-bridge topology and host firewall have
 been reviewed. Bootstrap installs software; it does not configure a public API

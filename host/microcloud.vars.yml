@@ -1,6 +1,7 @@
 ---
 # Current physical host: reviewed storage/network inputs, 2026-12-03.
 # Nonsecret machine inputs; no passwords, private keys or registration tokens.
+microcloud_node_role: platform
 microcloud_storage_device: /dev/disk/by-id/nvme-Samsung_SSD_980_PRO_1TB_S5GXNX0T245929W
 microcloud_member_interface: br0
 microcloud_member_address: 192.168.0.13/24

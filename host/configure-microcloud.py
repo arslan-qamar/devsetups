@@ -60,6 +60,8 @@ def disks():
 
 def libvirt_disk_paths():
     paths = set()
+    if not shutil.which('virsh'):
+        return paths
     for domain in run(['virsh', '-c', 'qemu:///system', 'list', '--all', '--name']).splitlines():
         xml = ET.fromstring(run(['virsh', '-c', 'qemu:///system', 'dumpxml', domain]))
         for source in xml.findall('.//disk//source'):
@@ -281,12 +283,13 @@ def write_vars(path, values):
     print(f'Saved {path}')
 
 
-def next_step(path):
+def next_step(path, node_role='platform'):
     action = choose('Next step', ['Finish (skip playbook)', 'Run read-only preflight', 'Preview bootstrap', 'Apply bootstrap'], str)
     if action == 'Finish (skip playbook)':
         return
     command = ['ansible-playbook', '-i', 'localhost,', str(HERE / 'microcloud.yml'),
-               '--ask-become-pass', '-e', json.dumps({'microcloud_vars_file': str(path.resolve())})]
+               '--ask-become-pass', '-e', json.dumps({'microcloud_vars_file': str(path.resolve()),
+                                                      'microcloud_node_role': node_role})]
     if action == 'Run read-only preflight':
         command += ['-e', 'microcloud_preflight_only=true']
     elif action == 'Preview bootstrap':
@@ -296,10 +299,16 @@ def next_step(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path, default=HERE / 'microcloud.vars.yml')
+    parser.add_argument('--role', choices=['platform', 'join'], default='platform')
+    parser.add_argument('--output', type=Path)
     parser.add_argument('--list', action='store_true', help='List disks/interfaces without sudo, prompts or writes')
     args = parser.parse_args()
-    for tool in ('lsblk', 'wipefs', 'udevadm', 'nmcli', 'ip', 'virsh', 'qemu-system-x86_64', 'ansible-playbook'):
+    if args.output is None:
+        args.output = HERE / ('microcloud.join.vars.yml' if args.role == 'join' else 'microcloud.vars.yml')
+    tools = ['lsblk', 'wipefs', 'udevadm', 'nmcli', 'ip', 'ansible-playbook']
+    if args.role == 'platform':
+        tools += ['virsh', 'qemu-system-x86_64']
+    for tool in tools:
         if not shutil.which(tool):
             raise ValueError(f'Missing prerequisite: {tool}. Install host prerequisites first.')
     if args.list:
@@ -318,9 +327,9 @@ def main():
     if args.output.exists():
         action = choose('An existing vars file is available', ['Configure again', 'Reuse it'], str)
         if action == 'Reuse it':
-            next_step(args.output)
+            next_step(args.output, args.role)
             return
-    print('Single-member MicroCloud: select one local storage disk. ZFS is created by MicroCloud later.')
+    print(f'MicroCloud setup mode: {args.role}. Select one local storage disk; MicroCloud creates ZFS later.')
     vm_paths = libvirt_disk_paths()
     available = disks()
     for device in available:
@@ -333,16 +342,22 @@ def main():
     available_interfaces = interfaces()
     member = choose('Member/private communication interface', available_interfaces,
                     lambda d: f"{d['name']} ({d['kind']}) {', '.join(d['addresses'])}")
-    egress = choose('Management VM internet transport (Wi-Fi is supported through host NAT)',
+    egress = choose('Node internet interface' if args.role == 'join' else
+                    'Management VM internet transport (Wi-Fi is supported through host NAT)',
                     [device for device in available_interfaces if device['name'] != member['name']],
                     lambda d: f"{d['name']} ({d['kind']}) {', '.join(d['addresses'])}")
-    print('The management VM will use a separate private virtual bridge; these choices do not bridge Wi-Fi.')
+    if args.role == 'platform':
+        print('The management VM will use a separate private virtual bridge; these choices do not bridge Wi-Fi.')
+    else:
+        print('Joining-node setup does not create a management VM or new cluster networks.')
     member = network_settings(member, internet=False)
     egress = network_settings(egress, internet=True)
     if not confirm('Are both chosen addresses excluded/reserved for this host on their routers?'):
         raise ValueError('Arrange router exclusions before applying static addresses.')
     planned = []
-    for label, default in [('Management VM subnet', '172.28.240.0/24'), ('Workload subnet', '172.28.241.0/24')]:
+    subnet_prompts = [] if args.role == 'join' else [
+        ('Management VM subnet', '172.28.240.0/24'), ('Workload subnet', '172.28.241.0/24')]
+    for label, default in subnet_prompts:
         cidr = input(f'{label} [{default}]: ').strip() or default
         network = ipaddress.IPv4Network(cidr, strict=True)
         if not network.is_private:
@@ -362,18 +377,23 @@ def main():
     print(f'OS-compatible stable releases: MicroCloud {channel}, LXD {lxd_channel}.')
     if not confirm('Use this release pair (a newer global release may require an OS upgrade)?'):
         raise ValueError('Release choice cancelled before disk/network changes.')
+    if args.role == 'join' and not confirm('Does this pair match the existing cluster? Verify exact snap versions before joining.'):
+        raise ValueError('Match the existing cluster release pair before preparing the joining node.')
     values = {
+        'microcloud_node_role': args.role,
         'microcloud_storage_device': selected['stable_id'],
         'microcloud_member_interface': member['name'], 'microcloud_member_address': member['address'],
         'microcloud_member_gateway': member['gateway'], 'microcloud_member_dns': member['dns'],
         'microcloud_egress_interface': egress['name'], 'microcloud_egress_address': egress['address'],
         'microcloud_egress_gateway': egress['gateway'], 'microcloud_egress_dns': egress['dns'],
-        'microcloud_management_cidr': planned[0], 'microcloud_workload_cidr': planned[1],
-        'microcloud_min_available_memory_mib': 8192, 'microcloud_min_root_available_gib': 40,
+        'microcloud_min_available_memory_mib': 8192,
+        'microcloud_min_root_available_gib': 20 if args.role == 'join' else 40,
         'microcloud_channel': channel, 'microcloud_lxd_channel': lxd_channel,
         'microcloud_release_choice_confirmed': True,
         'microcloud_backup_root': '/var/backups/devsetups-microcloud',
     }
+    if args.role == 'platform':
+        values.update(microcloud_management_cidr=planned[0], microcloud_workload_cidr=planned[1])
     print('\nSelected host configuration:\n' + render_vars(values))
     changes = [(device, profile_changes(device)) for device in (member, egress)]
     for device, fields in changes:
@@ -384,7 +404,7 @@ def main():
     for device, fields in changes:
         apply_network(device, fields)
     write_vars(args.output, values)
-    next_step(args.output)
+    next_step(args.output, args.role)
 
 
 if __name__ == '__main__':

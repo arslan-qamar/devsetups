@@ -27,6 +27,12 @@ class NetworkCheckTests(unittest.TestCase):
     def test_default_route_does_not_conflict_with_private_ranges(self):
         self.assertEqual(self.validate(), [])
 
+    def test_join_checks_only_addresses_without_reserving_new_networks(self):
+        self.routes.append({'dst': '172.28.240.0/24'})
+        errors = network_check.validate('br0', '192.168.0.13/24', 'wlo1', '192.168.1.254/24',
+                                        [], self.addresses, self.routes)
+        self.assertEqual(errors, [])
+
     def test_rejects_mismatched_active_member_address(self):
         self.addresses[0]['addr_info'][0]['local'] = '192.168.0.99'
         self.assertTrue(any('expected address' in error for error in self.validate()))

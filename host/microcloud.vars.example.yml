@@ -1,6 +1,7 @@
 ---
 # Reference for automation. Interactive setup generates microcloud.vars.yml.
 # Nonsecret machine inputs; no passwords, private keys or registration tokens.
+microcloud_node_role: platform
 microcloud_storage_device: /dev/disk/by-id/REPLACE_WITH_APPROVED_WHOLE_DISK_ID
 microcloud_member_interface: br0
 microcloud_member_address: 192.168.0.13/24

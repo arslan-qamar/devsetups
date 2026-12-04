@@ -3,6 +3,7 @@
   ansible.builtin.assert:
     that:
       - ansible_distribution == 'Ubuntu'
+      - microcloud_node_role in ['platform', 'join']
       - ansible_distribution_version in ['22.04', '24.04', '26.04']
       - ansible_architecture == 'x86_64'
       - microcloud_storage_device is match('^/dev/disk/by-id/')
@@ -25,7 +26,8 @@
       {{ ['bash', playbook_dir ~ '/microcloud-preflight.sh',
           '--storage-device', microcloud_storage_device,
           '--member-interface', microcloud_member_interface,
-          '--egress-interface', microcloud_egress_interface] }}
+          '--egress-interface', microcloud_egress_interface,
+          '--role', microcloud_node_role] }}
   register: microcloud_host_preflight
   changed_when: false
   failed_when: false
@@ -42,15 +44,12 @@
 
 - name: Verify expected active static addresses and nonoverlapping planned ranges
   ansible.builtin.command:
-    argv:
-      - python3
-      - "{{ playbook_dir }}/microcloud-network-check.py"
-      - "{{ microcloud_member_interface }}"
-      - "{{ microcloud_member_address }}"
-      - "{{ microcloud_egress_interface }}"
-      - "{{ microcloud_egress_address }}"
-      - "{{ microcloud_management_cidr }}"
-      - "{{ microcloud_workload_cidr }}"
+    argv: >-
+      {{ ['python3', playbook_dir ~ '/microcloud-network-check.py',
+          microcloud_member_interface, microcloud_member_address,
+          microcloud_egress_interface, microcloud_egress_address] +
+         ([microcloud_management_cidr, microcloud_workload_cidr]
+          if microcloud_node_role == 'platform' else []) }}
   changed_when: false
   check_mode: false
 
@@ -143,8 +142,9 @@
 - name: Display the reviewed host bootstrap scope
   ansible.builtin.debug:
     msg:
+      - "Bootstrap mode: {{ microcloud_node_role }}"
       - "Storage (inspection only): {{ microcloud_storage_device }}"
       - "Member: {{ microcloud_member_interface }} {{ microcloud_member_address }}"
-      - "Management internet transport: {{ microcloud_egress_interface }} {{ microcloud_egress_address }}"
+      - "Internet transport: {{ microcloud_egress_interface }} {{ microcloud_egress_address }}"
       - "Snaps: microcloud {{ microcloud_channel }}, lxd {{ microcloud_lxd_channel }}"
       - No disk initialization, host network changes or external LXD listener will be configured.

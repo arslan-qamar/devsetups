@@ -97,6 +97,61 @@ class DiskSafetyTests(unittest.TestCase):
 
 
 class ConfigurationTests(unittest.TestCase):
+    def test_join_wizard_generates_minimal_vars_without_libvirt_or_subnet_prompts(self):
+        import json
+        import yaml
+        disk = dict(name='/dev/vdb', type='disk', size=80 * 2**30, serial='test-data',
+                    stable_id='/dev/disk/by-id/virtio-test-data', mountpoints=[None])
+        member = dict(name='ens8', kind='ethernet', profile='member',
+                      addresses=['192.168.0.25/24'], address='192.168.0.25/24',
+                      gateway='192.168.0.1', dns=['192.168.0.1'])
+        egress = dict(name='ens7', kind='ethernet', profile='egress',
+                      addresses=['192.168.121.212/24'], address='192.168.121.212/24',
+                      gateway='192.168.121.1', dns=['192.168.121.1'])
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / 'join.yml'
+            with mock.patch.object(wizard.sys, 'argv', ['configure', '--role', 'join', '--output', str(output)]), \
+                    mock.patch.object(wizard.sys.stdin, 'isatty', return_value=True), \
+                    mock.patch.object(wizard.shutil, 'which', side_effect=lambda tool: None if tool in ('virsh', 'qemu-system-x86_64') else '/usr/bin/tool'), \
+                    mock.patch.object(wizard, 'disks', return_value=[disk]), \
+                    mock.patch.object(wizard, 'interfaces', return_value=[member, egress]), \
+                    mock.patch.object(wizard, 'choose', side_effect=[disk, member, egress]), \
+                    mock.patch.object(wizard, 'network_settings', side_effect=[member, egress]), \
+                    mock.patch.object(wizard, 'confirm', return_value=True), \
+                    mock.patch.object(wizard, 'run', side_effect=[json.dumps([]), json.dumps([])]) as run, \
+                    mock.patch.object(wizard.platform, 'freedesktop_os_release', return_value={'ID': 'ubuntu', 'VERSION_ID': '24.04'}), \
+                    mock.patch.object(wizard, 'prepare_storage'), \
+                    mock.patch.object(wizard, 'profile_changes', return_value={}), \
+                    mock.patch.object(wizard, 'apply_network'), \
+                    mock.patch.object(wizard, 'next_step') as next_step, \
+                    mock.patch('builtins.input', side_effect=AssertionError('Unexpected subnet prompt')):
+                wizard.main()
+            values = yaml.safe_load(output.read_text())
+            self.assertEqual(values['microcloud_node_role'], 'join')
+            self.assertNotIn('microcloud_management_cidr', values)
+            self.assertNotIn('microcloud_workload_cidr', values)
+            self.assertEqual(values['microcloud_min_root_available_gib'], 20)
+            self.assertEqual(run.call_count, 2)
+            next_step.assert_called_once_with(output, 'join')
+
+    def test_disk_inventory_on_compute_only_node_does_not_require_libvirt(self):
+        with mock.patch.object(wizard.shutil, 'which', return_value=None), \
+                mock.patch.object(wizard, 'run') as run:
+            self.assertEqual(wizard.libvirt_disk_paths(), set())
+            run.assert_not_called()
+
+    def test_join_action_uses_selected_mode_and_vars_without_initializing(self):
+        with mock.patch.object(wizard, 'choose', return_value='Apply bootstrap'), \
+                mock.patch.object(wizard.subprocess, 'run') as run:
+            wizard.next_step(Path('/tmp/join vars.yml'), 'join')
+        arguments = run.call_args.args[0]
+        import json
+        inputs = json.loads(arguments[-1])
+        self.assertEqual(inputs['microcloud_node_role'], 'join')
+        self.assertEqual(inputs['microcloud_vars_file'], '/tmp/join vars.yml')
+        self.assertNotIn('init', arguments)
+        self.assertNotIn('join', arguments)
+
     def test_nmcli_dns_list_separators(self):
         self.assertEqual(wizard.parse_dns('119.40.106.35 | 119.40.106.36\n192.168.0.1'),
                          ['119.40.106.35', '119.40.106.36', '192.168.0.1'])

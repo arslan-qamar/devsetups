@@ -14,9 +14,8 @@
         name:
           - python3
           - python3-apt
+          - kmod
           - ca-certificates
-          - wget
-          - gnupg
           - util-linux
           - udev
           - iproute2
@@ -31,8 +30,37 @@
         update_cache: true
         cache_valid_time: 3600
 
+    - name: Install repository-key tools used only by the platform's Vagrant role
+      ansible.builtin.apt:
+        name: [wget, gnupg]
+        state: present
+      when: microcloud_node_role | default('platform') == 'platform'
+
     - name: Ensure snapd's socket is enabled for later component installation
       ansible.builtin.systemd:
         name: snapd.socket
         enabled: true
         state: started
+
+    - name: Detect hardware virtualization for a compute-only joining node
+      ansible.builtin.command:
+        argv: [grep, -m1, -o, -E, 'vmx|svm', /proc/cpuinfo]
+      register: microcloud_cpu_virtualization
+      changed_when: false
+      check_mode: false
+      when: microcloud_node_role | default('platform') == 'join'
+
+    - name: Persist KVM module loading for a compute-only joining node
+      ansible.builtin.copy:
+        dest: /etc/modules-load.d/devsetups-microcloud-kvm.conf
+        content: "{{ 'kvm_intel' if 'vmx' in microcloud_cpu_virtualization.stdout else 'kvm_amd' }}\n"
+        owner: root
+        group: root
+        mode: '0644'
+      when: microcloud_node_role | default('platform') == 'join'
+
+    - name: Load the KVM module without installing a separate QEMU or libvirt stack
+      ansible.builtin.command:
+        argv: [modprobe, "{{ 'kvm_intel' if 'vmx' in microcloud_cpu_virtualization.stdout else 'kvm_amd' }}"]
+      changed_when: false
+      when: microcloud_node_role | default('platform') == 'join'
