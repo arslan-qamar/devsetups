@@ -162,7 +162,8 @@
 
     - name: Verify runner traffic reaches the workload network
       ansible.builtin.command:
-        argv: [ip, -4, route, get, "{{ management_workload_gateway }}", from, "172.28.242.2"]
+        # Use a workload address rather than the host-owned bridge gateway.
+        argv: [ip, -4, route, get, "172.28.241.2", from, "172.28.242.2", iif, mc-ci-runners]
       register: runner_workload_route
       changed_when: false
       failed_when: >-
