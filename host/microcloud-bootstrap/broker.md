@@ -237,3 +237,14 @@ The workflow validates build provenance, reads the digest artifact, and sends
 the verified chart bundle to the dedicated runner. It checks the existing
 uploads claim, installs the chart in `gaspeep`, and waits for the API and both
 workers. Preserve the namespace and static storage objects across Helm upgrades.
+
+Staging PostgreSQL traffic uses TCP 5432 from the K3s node. The physical host
+inventory sets `management_workload_postgres_source` to that node's IPv4
+address. If a rebuild changes the address, update the inventory and sync the
+deployment inputs for the new address. Reapply the host policy on the physical
+host from the Dev Setups checkout:
+
+```bash
+ansible-playbook -i localhost, host/microcloud-management/child-network.yml \
+  --ask-become-pass -e '{"management_ci_runner_network":true}'
+```

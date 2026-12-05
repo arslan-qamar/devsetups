@@ -24,6 +24,10 @@
           - management_workload_gateway == '172.28.241.1'
           - management_egress_interface is match('^[a-zA-Z0-9_.-]+$')
           - management_workload_egress_interface is match('^[a-zA-Z0-9_.-]+$')
+          - >-
+            not (management_workload_postgres_source | default('')) or
+            (management_workload_cidr == '172.28.241.0/24' and
+             management_workload_postgres_source is match('^172[.]28[.]241[.]([2-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-4])$'))
           - management_egress_gateway is match('^[0-9.]+$')
           - management_lxd_address is match('^[0-9.]+$')
           - management_cluster_peer_addresses | reject('match', '^[0-9.]+$') | list | length == 0
