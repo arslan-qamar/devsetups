@@ -12,3 +12,5 @@ management_cluster_peer_addresses: [192.168.0.14, 192.168.0.27]
 management_ci_runner_network: false
 # Optional single workload node allowed outbound PostgreSQL on TCP 5432.
 management_workload_postgres_source: ''
+# Optional node running the Cloudflare Tunnel connector over HTTP/2.
+management_workload_tunnel_source: ''

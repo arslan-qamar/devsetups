@@ -48,6 +48,9 @@ table inet microcloud_management {
 {% if management_workload_postgres_source | default('') %}
     iifname "{{ management_workload_bridge }}" ip saddr {{ management_workload_postgres_source }} oifname "{{ management_workload_egress_interface }}" tcp dport 5432 accept
 {% endif %}
+{% if management_workload_tunnel_source | default('') %}
+    iifname "{{ management_workload_bridge }}" ip saddr {{ management_workload_tunnel_source }} ip daddr { 198.41.192.0/24, 198.41.200.0/24 } oifname "{{ management_workload_egress_interface }}" tcp dport 7844 accept
+{% endif %}
     iifname "{{ management_workload_bridge }}" oifname "{{ management_workload_egress_interface }}" udp dport { 53, 123 } accept
     iifname "{{ management_workload_bridge }}" drop
     oifname "{{ management_workload_bridge }}" drop

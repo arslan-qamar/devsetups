@@ -12,3 +12,5 @@ management_cluster_peer_addresses: []
 management_ci_runner_network: true
 # Staging K3s node running the external PostgreSQL migration and workloads.
 management_workload_postgres_source: 172.28.241.252
+# Optional node running the Cloudflare Tunnel connector over HTTP/2.
+management_workload_tunnel_source: 172.28.241.252
