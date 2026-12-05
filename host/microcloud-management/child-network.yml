@@ -156,6 +156,16 @@
         workload_egress_route.rc != 0 or
         ('dev ' ~ management_workload_egress_interface) not in workload_egress_route.stdout
 
+    - name: Verify runner traffic reaches the workload network
+      ansible.builtin.command:
+        argv: [ip, -4, route, get, "{{ management_workload_gateway }}", from, "172.28.242.2"]
+      register: runner_workload_route
+      changed_when: false
+      failed_when: >-
+        runner_workload_route.rc != 0 or
+        ('dev ' ~ management_workload_bridge) not in runner_workload_route.stdout
+      when: management_ci_runner_network | default(false) | bool
+
     - name: Refresh runner routing when its separate uplink changes
       ansible.builtin.copy:
         dest: /etc/NetworkManager/dispatcher.d/90-microcloud-ci-runner-egress

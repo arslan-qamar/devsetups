@@ -35,6 +35,7 @@
     - [ufw, allow, in, on, mc-ci-runners, proto, tcp, from, 172.28.242.0/24, to, 172.28.242.1, port, '53', comment, devsetups-runner-dns]
     - [ufw, allow, in, on, mc-ci-runners, proto, tcp, from, 172.28.242.0/24, to, '{{ management_lxd_address }}', port, '8443', comment, devsetups-runner-lxd]
     - [ufw, route, allow, in, on, mc-ci-runners, out, on, '{{ management_workload_egress_interface }}', from, 172.28.242.0/24, to, any, comment, devsetups-runner-egress]
+    - [ufw, route, allow, in, on, mc-ci-runners, out, on, '{{ management_workload_bridge }}', proto, tcp, from, 172.28.242.0/24, to, '{{ management_workload_cidr }}', port, '6443', comment, devsetups-runner-k3s]
   register: child_ufw_rule
   changed_when: "'Skipping adding existing rule' not in child_ufw_rule.stdout"
   when:
