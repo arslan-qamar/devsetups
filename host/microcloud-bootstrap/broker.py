@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import logging
 import re
 import sqlite3
 import uuid
@@ -20,6 +21,7 @@ REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 RUN_ID = re.compile(r"[1-9][0-9]{0,19}")
 FAILURE_STAGE = re.compile(r"[a-z][a-z0-9_-]{0,39}")
 MAX_BODY = 4096
+LOG = logging.getLogger(__name__)
 REPOSITORY = re.compile(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+")
 
 
@@ -117,6 +119,8 @@ class EnrollmentPolicy:
         if (claims.get("job_workflow_sha") != self.reusable_sha or
                 claims.get("job_workflow_ref") != self.reusable_workflow or
                 not isinstance(workflow_sha, str) or not SHA.fullmatch(workflow_sha)):
+            LOG.warning("Rejected reusable workflow ref=%r revision=%r",
+                        str(claims.get("job_workflow_ref"))[:300], str(claims.get("job_workflow_sha"))[:80])
             raise Rejected("403 Forbidden", "Reusable request workflow is outside enrollment policy")
         if not replace(target.workflow, workflow_shas=(workflow_sha,)).authorize(claims):
             raise Rejected("403 Forbidden", "Caller is outside reusable workflow policy")
@@ -433,6 +437,8 @@ class Broker:
             result = self.route(environ)
             status = "200 OK"
         except Rejected as exc:
+            if exc.status == "403 Forbidden":
+                LOG.warning("Bootstrap policy denied request: %s", exc)
             result = {"error": str(exc)}
             status = exc.status
         payload = json.dumps(result).encode()

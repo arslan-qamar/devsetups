@@ -24,7 +24,7 @@ preserves the existing Terraform target and runner label. No per-project
 `sources` entries are needed in enrollment mode.
 
 Publish the reusable `request-bootstrap.yml` from the private
-`microcloud-wf` checkout under the `microcloud-request-v1` tag. Enable GitHub
+`microcloud-wf` checkout under the `microcloud-request-v2` tag. Enable GitHub
 Actions sharing with private repositories under the same owner. Record the
 published commit SHA in `enrollment.reusable_sha`. The broker requires both
 the expected reusable workflow ref and its exact signed SHA. Protect the
