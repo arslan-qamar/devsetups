@@ -13,8 +13,9 @@
   },
   "runner_profile": "staging-runner",
   "runner_network": "mc-ci-runners",
-  "runner_image_fingerprint": "<pinned-ubuntu-noble-vm-image-fingerprint>",
-  "lxd_address": "https://lxd.example.invalid:8443",
+  "runner_image_fingerprint": "a80e9c9fd0d484dec024da3e9e264bbad4ce159b5312d6e149ef6ad532e18e43",
+  "lxd_address": "https://arslan-main:8443",
+  "lxd_probe_ip": "192.168.1.254",
   "lxd_server_certificate": "/etc/microcloud-runner-bootstrap/lxd-server.crt",
   "isolation_verified": false
 }

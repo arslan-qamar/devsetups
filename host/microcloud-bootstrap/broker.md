@@ -182,3 +182,31 @@ API are reachable, and that the management VM, LAN, workload network and peer
 runner guests are inaccessible. This plan-only route blocks runner access to
 the workload network. Add a separate scoped K3s API rule when a deployment
 workflow needs it.
+
+### Configure the management runner after host networking
+
+From the Dev Setups checkout on the physical LXD host, with the deployment
+runner App saved in `mc-creds/stg` and the private management runner registered,
+run:
+
+```sh
+python3 host/microcloud-management/configure-child-runner.py \
+  --lan-address 192.168.0.1
+```
+
+The script uses the reviewed staging settings example by default. For another
+host, pass `--settings /path/to/reviewed-settings.json` with its HTTPS
+certificate hostname, corresponding LXD IPv4 address, and the approved image
+fingerprint. Pass `--use-agent` if the management SSH key is already loaded.
+The operator requires access to the local LXD socket, the management VM and
+the staging Doppler config.
+
+The script imports the pinned image if needed and runs the checked-in
+`probe-child-network.py` against two disposable VMs. It creates the management
+client key inside the management VM, registers only its public certificate,
+pins the physical host's TLS certificate, and checks the runner project's API
+over the resulting connection. It loads the dedicated enrollment App from
+Doppler and marks isolation verified only after the guest checks and cleanup
+pass. It reuses matching existing credentials and refuses a conflicting trust
+entry. App keys, private client keys, and rendered runtime settings remain
+outside the repository.

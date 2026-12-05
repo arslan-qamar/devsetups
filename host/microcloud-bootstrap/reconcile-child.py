@@ -221,7 +221,8 @@ def reconcile(claim, settings):
     push(name, Path(settings["lxd_server_certificate"]), "/root/microcloud-lxd-server.crt", "0600")
     guest(name, "/root/prepare-child.sh", "prepare", timeout=420)
     grant_project_trust(name, name, project["name"])
-    guest(name, "/root/prepare-child.sh", "probe", settings["lxd_address"], project["name"], timeout=30)
+    guest(name, "/root/prepare-child.sh", "probe", settings["lxd_address"], project["name"],
+          settings.get("lxd_probe_ip", ""), timeout=45)
 
     def matching_runner():
         records = api_request(runners_path + "?per_page=2", token)

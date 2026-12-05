@@ -46,10 +46,16 @@ case "${1:-}" in
   probe)
     address=$2
     project=$3
+    lxd_ip=${4:-}
     [[ "$address" =~ ^https://[A-Za-z0-9.-]+:8443$ && "$project" =~ ^[a-z][a-z0-9-]+$ ]]
+    resolution=()
+    if [[ -n "$lxd_ip" ]]; then
+      [[ "$lxd_ip" =~ ^[0-9.]+$ ]]
+      resolution=(--resolve "${address#https://}:$lxd_ip")
+    fi
     check() {
       runuser -u "$runner_user" -- curl -sS --max-time 8 --output /dev/null --write-out '%{http_code}' \
-        --cacert "$identity/server.crt" --key "$identity/client.key" --cert "$identity/client.crt" "$address$1"
+        "${resolution[@]}" --cacert "$identity/server.crt" --key "$identity/client.key" --cert "$identity/client.crt" "$address$1"
     }
     [[ "$(check "/1.0/instances?project=$project")" == 200 ]]
     for denied in default ci-runners; do
