@@ -128,7 +128,7 @@
       ansible.builtin.assert:
         that:
           - item.devices == runner_profile_devices
-          - "item.config == {'security.secureboot': 'true', 'limits.cpu': '2', 'limits.memory': '4GiB'}"
+          - "item.config == {'limits.cpu': '2', 'limits.memory': '4GiB'}"
       loop: "{{ child_profiles.stdout | from_json | selectattr('name', 'equalto', 'staging-runner') | list }}"
 
     - name: Create the reviewed runner profile atomically
@@ -138,7 +138,7 @@
         child_profile:
           name: staging-runner
           description: Dedicated staging runner VM
-          config: {security.secureboot: 'true', limits.cpu: '2', limits.memory: 4GiB}
+          config: {limits.cpu: '2', limits.memory: 4GiB}
           devices: "{{ runner_profile_devices }}"
       when: "'staging-runner' not in (child_profiles.stdout | from_json | map(attribute='name') | list)"
 

@@ -14,6 +14,18 @@ SPEC.loader.exec_module(child)
 
 
 class ChildRunnerTests(unittest.TestCase):
+    def test_secure_boot_is_configured_on_the_vm(self):
+        settings = {"runner_profile": "staging-runner", "runner_network": "mc-ci-runners",
+                    "runner_image_fingerprint": "a" * 64}
+        profile = {"config": {"limits.cpu": "2", "limits.memory": "4GiB"}, "devices": {
+            "root": {"type": "disk", "path": "/", "pool": "local"},
+            "eth0": {"type": "nic", "network": "mc-ci-runners", "security.port_isolation": "true"},
+        }}
+        with patch.object(child, "query", side_effect=[[], profile]), \
+                patch.object(child, "lxc") as lxc, patch.object(child, "guest"):
+            child.ensure_vm("microcloud-example-staging", settings, "42")
+        self.assertIn("boot.mode=uefi-secureboot", lxc.call_args_list[0].args)
+
     def test_private_deployment_repo_has_separate_repository_registration(self):
         claim = {"repository_id": "42", "source_repository": "owner/app"}
         settings = {

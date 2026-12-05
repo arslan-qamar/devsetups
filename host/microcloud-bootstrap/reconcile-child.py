@@ -148,7 +148,7 @@ def ensure_vm(name, settings, repository_id):
         raise ValueError("Invalid platform runner profile")
     runner_profile = query(f"/1.0/profiles/{profile}", params)
     network = settings["runner_network"]
-    if (runner_profile["config"].get("security.secureboot") != "true" or
+    if (runner_profile["config"] != {"limits.cpu": "2", "limits.memory": "4GiB"} or
             set(runner_profile["devices"]) != {"root", "eth0"} or
             runner_profile["devices"]["eth0"].get("network") != network or
             runner_profile["devices"]["eth0"].get("security.port_isolation") != "true" or
@@ -161,9 +161,11 @@ def ensure_vm(name, settings, repository_id):
         if not re.fullmatch(r"[0-9a-f]{64}", image):
             raise ValueError("Expected a platform-approved image fingerprint")
         lxc("init", f"platform:{image}", f"platform:{name}", "--project", RUNNER_PROJECT,
-            "--vm", "--profile", profile, "--config", f"user.microcloud.repository-id={repository_id}",
+            "--vm", "--profile", profile, "--config", "boot.mode=uefi-secureboot",
+            "--config", f"user.microcloud.repository-id={repository_id}",
             timeout=180)
     elif (existing["type"] != "virtual-machine" or existing["profiles"] != [profile] or
+          existing["config"].get("boot.mode") != "uefi-secureboot" or
           existing["config"].get("user.microcloud.repository-id") != repository_id or
           existing["config"].get("volatile.base_image") != settings["runner_image_fingerprint"] or
           existing["devices"]):

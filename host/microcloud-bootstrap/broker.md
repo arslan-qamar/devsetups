@@ -104,8 +104,8 @@ For child reconciliation, prepare a named LXD client remote `platform` for the
 `microcloud-bootstrap` service user on the management VM, with platform admin
 access and verified server trust. On the LXD host, provision the `ci-runners`
 project and the isolated runner network and profile. The profile needs one
-managed root disk and one isolated NIC with `security.port_isolation=true`,
-plus explicit `security.secureboot=true`. Import the reviewed Ubuntu 24.04 VM
+managed root disk and one isolated NIC with `security.port_isolation=true`.
+The reconciler requires `boot.mode=uefi-secureboot` on the VM. Import the reviewed Ubuntu 24.04 VM
 image into the storage visible to `ci-runners`, and set the fingerprint.
 Verify the host firewall isolation and workloads bridge before enabling
 reconciliation. Configure the outbound GitHub, package and LXD HTTPS paths.
@@ -164,10 +164,12 @@ From the physical MicroCloud host, review the management vars and set
 `management_ci_runner_network: true`. Then run:
 
 ```sh
-ansible-playbook -i localhost, host/microcloud-management/child-network.yml --ask-become-pass
+sudo /usr/bin/ansible-playbook -i localhost, host/microcloud-management/child-network.yml \
+  --extra-vars '{"ansible_become":false}'
 ```
 
-This playbook prepares the missing workload bridge, dedicated runner bridge
+Running it from `sudo` in a terminal lets sudo handle its own password prompt
+before Ansible starts. This playbook prepares the missing workload bridge, dedicated runner bridge
 and `ci-runners` project on the existing local storage pool. It does not run
 MicroCloud initialization. Keep the opt-in in the management vars for future
 VM provisioning. It refuses overlapping host routes and incompatible existing
