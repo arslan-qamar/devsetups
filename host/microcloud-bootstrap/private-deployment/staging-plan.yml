@@ -1,0 +1,96 @@
+name: Plan GasPeep staging on MicroCloud
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Current, reviewed GasPeep main commit SHA
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: gaspeep-microcloud-staging
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.repository == 'arslan-qamar/gaspeep-staging-deploy' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      artifact_name: ${{ steps.bundle.outputs.name }}
+      bundle_digest: ${{ steps.bundle.outputs.digest }}
+    steps:
+      - uses: actions/create-github-app-token@67018539274d69449ef7c02e8e71183d1719ab42 # v2.1.4
+        id: source
+        with:
+          app-id: ${{ vars.MICROCLOUD_SOURCE_READ_APP_ID }}
+          private-key: ${{ secrets.MICROCLOUD_SOURCE_READ_PRIVATE_KEY }}
+          owner: arslan-qamar
+          repositories: gaspeep
+          permission-contents: read
+      - name: Verify the approved revision is GasPeep main
+        env:
+          GH_TOKEN: ${{ steps.source.outputs.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$(gh api repos/arslan-qamar/gaspeep --jq .id)" == 1150462102 ]]
+          current_sha=$(gh api repos/arslan-qamar/gaspeep/branches/main --jq .commit.sha)
+          [[ "$current_sha" == "$SOURCE_SHA" ]]
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: arslan-qamar/gaspeep
+          ref: ${{ inputs.source_sha }}
+          token: ${{ steps.source.outputs.token }}
+          persist-credentials: false
+      - name: Package only the reviewed compute inputs
+        id: bundle
+        env:
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          [[ "$(git rev-parse HEAD)" == "$SOURCE_SHA" ]]
+          git archive --format=tar --output="$RUNNER_TEMP/staging.tar" HEAD \
+            deploy/microcloud deploy/staging/common.sh deploy/terraform/staging-microcloud
+          digest=$(sha256sum "$RUNNER_TEMP/staging.tar" | cut -d ' ' -f 1)
+          printf 'name=gaspeep-staging-%s-%s\ndigest=%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$digest" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.bundle.outputs.name }}
+          path: ${{ runner.temp }}/staging.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  plan:
+    needs: prepare
+    runs-on: [self-hosted, Linux, X64, microcloud-gaspeep-staging]
+    environment: microcloud-staging
+    timeout-minutes: 25
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.prepare.outputs.artifact_name }}
+          path: ${{ runner.temp }}/gaspeep-staging-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Verify and plan the staging compute changes
+        env:
+          BUNDLE_DIR: ${{ runner.temp }}/gaspeep-staging-${{ github.run_id }}-${{ github.run_attempt }}
+          BUNDLE_DIGEST: ${{ needs.prepare.outputs.bundle_digest }}
+          MICROCLOUD_APPLY: 'false'
+          MICROCLOUD_STATE_KEY: ${{ vars.MICROCLOUD_STATE_KEY }}
+          R2_BUCKET: ${{ vars.STAGING_STATE_R2_BUCKET }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.STAGING_STATE_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.STAGING_STATE_SECRET_ACCESS_KEY }}
+          TF_VAR_lxd_address: ${{ vars.MICROCLOUD_LXD_ADDRESS }}
+          TF_VAR_server_certificate_fingerprint: ${{ vars.MICROCLOUD_LXD_FINGERPRINT }}
+          TF_VAR_member: ${{ vars.MICROCLOUD_MEMBER }}
+        run: |
+          [[ "$BUNDLE_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          work_dir=$(mktemp -d "$RUNNER_TEMP/gaspeep-source.XXXXXX")
+          trap 'rm -rf -- "$work_dir" "$BUNDLE_DIR"' EXIT
+          printf '%s  %s\n' "$BUNDLE_DIGEST" "$BUNDLE_DIR/staging.tar" | sha256sum --check --status
+          tar -xf "$BUNDLE_DIR/staging.tar" -C "$work_dir" --no-same-owner
+          cd "$work_dir"
+          bash deploy/microcloud/apply-compute.sh

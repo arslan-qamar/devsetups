@@ -1,0 +1,20 @@
+{
+  "enrollment_app": {
+    "app_id": "<deployment-runner-app-id>",
+    "installation_id": 0,
+    "key_path": "/etc/microcloud-runner-bootstrap/enrollment-app.pem"
+  },
+  "deployment_repository": {
+    "repository": "arslan-qamar/gaspeep-staging-deploy",
+    "repository_id": "1484610457",
+    "owner_id": "1772908",
+    "source_repository": "arslan-qamar/gaspeep",
+    "source_repository_id": "1150462102"
+  },
+  "runner_profile": "staging-runner",
+  "runner_network": "mc-ci-runners",
+  "runner_image_fingerprint": "<pinned-ubuntu-noble-vm-image-fingerprint>",
+  "lxd_address": "https://lxd.example.invalid:8443",
+  "lxd_server_certificate": "/etc/microcloud-runner-bootstrap/lxd-server.crt",
+  "isolation_verified": false
+}

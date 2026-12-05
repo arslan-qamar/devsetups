@@ -83,6 +83,8 @@ def ensure_project(project):
 
 
 def github_access(claim, settings):
+    if "deployment_repository" in settings:
+        return deployment_repository_access(claim, settings)
     org = settings["runner_organization"]
     group_id = settings["runner_group_id"]
     source = claim["source_repository"]
@@ -104,7 +106,29 @@ def github_access(claim, settings):
     if (repositories["total_count"] != 1 or repositories["repositories"][0]["full_name"] != source or
             str(repositories["repositories"][0]["id"]) != claim["repository_id"]):
         raise RuntimeError("Child runner group must be dedicated to the requesting repository")
-    return token, endpoint, group_path, group["name"]
+    return token, endpoint, group_path + "/runners", org, group["name"]
+
+
+def deployment_repository_access(claim, settings):
+    target = settings["deployment_repository"]
+    repository = target["repository"]
+    if (not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repository) or
+            not re.fullmatch(r"[1-9][0-9]*", target["repository_id"]) or
+            not re.fullmatch(r"[1-9][0-9]*", target["owner_id"]) or
+            claim["repository_id"] != target["source_repository_id"] or
+            claim["source_repository"] != target["source_repository"] or
+            repository.casefold() == claim["source_repository"].casefold()):
+        raise RuntimeError("No dedicated deployment repository is approved for this application")
+    app = Installation(**settings["enrollment_app"])
+    token = app.token(target["repository_id"], {"administration": "write"})
+    endpoint = f"/repos/{repository}/actions"
+    metadata = api_request(f"/repos/{repository}", token)
+    if (str(metadata.get("id")) != target["repository_id"] or
+            str((metadata.get("owner") or {}).get("id")) != target["owner_id"] or
+            metadata.get("full_name") != repository or metadata.get("visibility") != "private" or
+            metadata.get("archived") is not False or metadata.get("fork") is not False):
+        raise RuntimeError("Deployment repository must be the approved private standalone repository")
+    return token, endpoint, endpoint + "/runners", repository, ""
 
 
 def wait_for(check, message, attempts=30, interval=4):
@@ -184,7 +208,7 @@ def reconcile(claim, settings):
     name = claim["runner_label"]
     if name != f"microcloud-{project['name']}" or not re.fullmatch(r"[a-z][a-z0-9-]{0,62}", name):
         raise ValueError("Unexpected runner label")
-    token, endpoint, group_path, group = github_access(claim, settings)
+    token, endpoint, runners_path, registration_target, group = github_access(claim, settings)
     if settings.get("isolation_verified") is not True:
         raise RuntimeError("Verify the platform runner network isolation before enrolling a child")
     query(f"/1.0/networks/{project['network']}", {"project": "default"})
@@ -198,7 +222,7 @@ def reconcile(claim, settings):
     guest(name, "/root/prepare-child.sh", "probe", settings["lxd_address"], project["name"], timeout=30)
 
     def matching_runner():
-        records = api_request(group_path + "/runners?per_page=2", token)
+        records = api_request(runners_path + "?per_page=2", token)
         matches = [runner for runner in records["runners"] if runner["name"] == name]
         if len(matches) > 1 or records["total_count"] > 1:
             raise RuntimeError("Found unexpected runners in the dedicated group")
@@ -210,7 +234,7 @@ def reconcile(claim, settings):
         raise RuntimeError("Local and GitHub registrations disagree; review stale runner state")
     if not enrolled:
         registration = api_request(endpoint + "/runners/registration-token", token, {})["token"]
-        guest(name, "/root/prepare-child.sh", "register", settings["runner_organization"], group, name,
+        guest(name, "/root/prepare-child.sh", "register", registration_target, group, name,
               data=(registration + "\n").encode(), timeout=120)
     guest(name, "/root/prepare-child.sh", "start")
     wait_for(lambda: (runner := matching_runner()) and runner["status"] == "online" and

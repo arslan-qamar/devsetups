@@ -61,15 +61,22 @@ case "${1:-}" in
     if [[ -s "$runner_root/.runner" ]]; then echo yes; else echo no; fi
     ;;
   register)
-    organization=$2
+    target=$2
     group=$3
     name=$4
-    [[ "$organization" =~ ^[A-Za-z0-9-]+$ && "$name" =~ ^[a-z][a-z0-9-]+$ ]]
+    [[ "$target" =~ ^[A-Za-z0-9-]+(/[A-Za-z0-9_.-]+)?$ && "$name" =~ ^[a-z][a-z0-9-]+$ ]]
+    group_args=()
+    if [[ "$target" == */* ]]; then
+      [[ -z "$group" ]]
+    else
+      [[ -n "$group" ]]
+      group_args=(--runnergroup "$group")
+    fi
     IFS= read -r token
     [[ "$token" =~ ^[A-Za-z0-9_-]+$ ]]
     cd "$runner_root"
-    runuser -u "$runner_user" -- ./config.sh --unattended --url "https://github.com/$organization" \
-      --token "$token" --runnergroup "$group" --name "$name" --labels "$name" --work _work
+    runuser -u "$runner_user" -- ./config.sh --unattended --url "https://github.com/$target" \
+      --token "$token" "${group_args[@]}" --name "$name" --labels "$name" --work _work
     ;;
   start)
     cat > /etc/systemd/system/microcloud-child-runner.service <<'UNIT'

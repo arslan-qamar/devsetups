@@ -21,6 +21,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 ROLES = {
     "source-read": ("MicroCloud Source Read", {"contents": "read", "actions": "read"}),
     "platform-dispatch": ("MicroCloud Platform Dispatch", {"contents": "read", "actions": "write"}),
+    "deployment-runner": ("MicroCloud Deployment Runner", {"administration": "write"}),
 }
 HOMEPAGE = "https://github.com/arslan-qamar/devsetups"
 LOGIN = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}")
@@ -198,13 +199,13 @@ def verify(args, output):
         raise ValueError("The installation resolved a different repository.")
     github(f"/app/installations/{install_id}/access_tokens", token=token, post=True,
            body={"repository_ids": [target["id"]], "permissions": permissions})
-    if args.role == "platform-dispatch":
+    if args.role in {"platform-dispatch", "deployment-runner"}:
         if target["visibility"] != "private":
             raise ValueError(f"{target['full_name']} is {target['visibility']}. "
-                             "Choose the private repository that will host the bootstrap workflow.")
+                             "Choose the private repository intended for this App.")
         repos = github("/installation/repositories?per_page=2", token=install_token)
         if repos["total_count"] != 1 or repos["repositories"][0]["id"] != target["id"]:
-            raise ValueError("The dispatch installation must cover only the private platform repository.")
+            raise ValueError("The installation must cover only the designated private repository.")
     print(f"App ID: {metadata['id']}\nInstallation ID: {install_id}\nPrivate key file: {private_key}")
     return metadata["id"], install_id, private_key
 

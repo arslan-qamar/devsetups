@@ -126,3 +126,34 @@ application project. It checks scoped API access and rejection for default and
 runner projects before registering the child and waiting for its expected
 GitHub labels and online status. Resolve drift, stale registrations or
 certificate mismatches explicitly before retrying.
+
+## GasPeep staging under a personal GitHub account
+
+The staging child runner registers with the dedicated private
+`arslan-qamar/gaspeep-staging-deploy` repository. Use
+`runner-settings.gaspeep-staging.example.json` for the approved mapping.
+Maintain write access to that repository separately from the application
+repository. Other application repositories cannot claim this runner.
+
+Register and verify a separate GitHub App with the `deployment-runner` role.
+Install it with **Only select repositories** and select
+`arslan-qamar/gaspeep-staging-deploy`. Its Administration write permission
+allows the management runner to mint a short-lived child registration token.
+Doppler can hold its verified credentials in `mc-creds/stg` under
+`MICROCLOUD_DEPLOYMENT_RUNNER_*`. Install the key into the protected management
+runner settings and supply the App and installation IDs before activation.
+
+The private repository workflow is sourced from
+`private-deployment/staging-plan.yml`. It lets a deployment maintainer request
+a plan for a reviewed, current GasPeep `main` commit. A hosted job needs the
+Source Read App ID as `MICROCLOUD_SOURCE_READ_APP_ID` and the PEM as
+`MICROCLOUD_SOURCE_READ_PRIVATE_KEY` in that private repository. The hosted job
+uses a repository-scoped read token and transfers only the verified compute
+bundle to the child. Configure the staging state and LXD inputs in the
+deployment repository's `microcloud-staging` environment. The child never
+receives the Source Read App key. Automatic deployment dispatch and apply
+remain gated pending the first plan rehearsal.
+
+Set `MICROCLOUD_STAGING_RUNNER_ROUTE=private-repository` in GasPeep before
+enabling its bootstrap request. Its workflow then requests the runner without
+trying to run Terraform in the application repository.

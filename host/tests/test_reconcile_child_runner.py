@@ -14,6 +14,33 @@ SPEC.loader.exec_module(child)
 
 
 class ChildRunnerTests(unittest.TestCase):
+    def test_private_deployment_repo_has_separate_repository_registration(self):
+        claim = {"repository_id": "42", "source_repository": "owner/app"}
+        settings = {
+            "enrollment_app": {"app_id": "11", "installation_id": 12, "key_path": "/unused.pem"},
+            "deployment_repository": {
+                "repository": "owner/deploy", "repository_id": "43", "owner_id": "10",
+                "source_repository": "owner/app", "source_repository_id": "42",
+            },
+        }
+        metadata = {"id": 43, "owner": {"id": 10}, "full_name": "owner/deploy",
+                    "visibility": "private", "fork": False, "archived": False}
+        with patch.object(child.Installation, "token", return_value="fixture") as token, \
+                patch.object(child, "api_request", return_value=metadata):
+            result = child.github_access(claim, settings)
+            self.assertEqual(result[1:], ("/repos/owner/deploy/actions", "/repos/owner/deploy/actions/runners",
+                                         "owner/deploy", ""))
+            token.assert_called_once_with("43", {"administration": "write"})
+        for mismatch in ({"repository_id": "44"}, {"source_repository": "owner/other"}):
+            with patch.object(child.Installation, "token") as token:
+                with self.assertRaisesRegex(RuntimeError, "No dedicated deployment repository"):
+                    child.github_access(claim | mismatch, settings)
+                token.assert_not_called()
+        with patch.object(child.Installation, "token", return_value="fixture"), \
+                patch.object(child, "api_request", return_value=metadata | {"visibility": "public"}):
+            with self.assertRaisesRegex(RuntimeError, "private standalone repository"):
+                child.github_access(claim, settings)
+
     def test_personal_repo_cannot_allocate_resources_without_org_group(self):
         import base64
         policy = json.loads((ROOT / "project-policy.example.json").read_text())
