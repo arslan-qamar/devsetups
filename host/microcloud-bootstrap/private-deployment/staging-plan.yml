@@ -1,4 +1,4 @@
-name: Plan GasPeep staging on MicroCloud
+name: Plan or apply GasPeep staging on MicroCloud
 
 on:
   workflow_dispatch:
@@ -7,6 +7,12 @@ on:
         description: Current, reviewed GasPeep main commit SHA
         required: true
         type: string
+      operation:
+        description: Plan the reviewed compute changes, or apply them
+        required: true
+        type: choice
+        options: [plan, apply]
+        default: plan
 
 permissions: {}
 
@@ -63,7 +69,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  plan:
+  compute:
     needs: prepare
     runs-on: [self-hosted, Linux, X64, microcloud-gaspeep-staging]
     environment: microcloud-staging
@@ -73,11 +79,11 @@ jobs:
         with:
           name: ${{ needs.prepare.outputs.artifact_name }}
           path: ${{ runner.temp }}/gaspeep-staging-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Verify and plan the staging compute changes
+      - name: Verify and plan or apply the staging compute changes
         env:
           BUNDLE_DIR: ${{ runner.temp }}/gaspeep-staging-${{ github.run_id }}-${{ github.run_attempt }}
           BUNDLE_DIGEST: ${{ needs.prepare.outputs.bundle_digest }}
-          MICROCLOUD_APPLY: 'false'
+          MICROCLOUD_APPLY: ${{ inputs.operation == 'apply' && 'true' || 'false' }}
           MICROCLOUD_STATE_KEY: ${{ vars.MICROCLOUD_STATE_KEY }}
           R2_BUCKET: ${{ vars.STAGING_STATE_R2_BUCKET }}
           R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
@@ -86,6 +92,7 @@ jobs:
           TF_VAR_lxd_address: ${{ vars.MICROCLOUD_LXD_ADDRESS }}
           TF_VAR_server_certificate_fingerprint: ${{ vars.MICROCLOUD_LXD_FINGERPRINT }}
           TF_VAR_member: ${{ vars.MICROCLOUD_MEMBER }}
+          TF_VAR_initialize_uploads: ${{ vars.MICROCLOUD_INITIALIZE_UPLOADS || 'false' }}
         run: |
           [[ "$BUNDLE_DIGEST" =~ ^[0-9a-f]{64}$ ]]
           work_dir=$(mktemp -d "$RUNNER_TEMP/gaspeep-source.XXXXXX")

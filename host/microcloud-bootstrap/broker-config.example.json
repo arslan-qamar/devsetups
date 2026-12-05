@@ -36,7 +36,7 @@
       "push"
     ],
     "reusable_workflow": "arslan-qamar/microcloud-wf/.github/workflows/request-bootstrap.yml@refs/tags/microcloud-request-v2",
-    "reusable_sha": "<published-reusable-workflow-commit-sha>",
+    "reusable_sha": "<signed-reusable-workflow-ref-sha>",
     "environment": "microcloud-staging",
     "definition_path": "deploy/microcloud/projects/staging.yml",
     "project_policy": {

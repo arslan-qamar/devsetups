@@ -26,7 +26,9 @@ preserves the existing Terraform target and runner label. No per-project
 Publish the reusable `request-bootstrap.yml` from the private
 `microcloud-wf` checkout under the `microcloud-request-v2` tag. Enable GitHub
 Actions sharing with private repositories under the same owner. Record the
-published commit SHA in `enrollment.reusable_sha`. The broker requires both
+SHA of the published ref in `enrollment.reusable_sha`. For an annotated tag,
+this is the tag object SHA returned by GitHub's refs API. Verify that the tag
+object resolves to the reviewed workflow commit before approving it. The broker requires both
 the expected reusable workflow ref and its exact signed SHA. Protect the
 release tag from updates. Apps call that reusable workflow from
 `.github/workflows/staging-microcloud.yml` on `main`. The reusable
@@ -145,14 +147,19 @@ runner settings and supply the App and installation IDs before activation.
 
 The private repository workflow is sourced from
 `private-deployment/staging-plan.yml`. It lets a deployment maintainer request
-a plan for a reviewed, current GasPeep `main` commit. A hosted job needs the
+a plan or apply for a reviewed, current GasPeep `main` commit. The manual
+`operation` input defaults to `plan`; `apply` runs the same guarded plan first
+and is gated by the repository's `microcloud-staging` environment. A hosted job needs the
 Source Read App ID as `MICROCLOUD_SOURCE_READ_APP_ID` and the PEM as
 `MICROCLOUD_SOURCE_READ_PRIVATE_KEY` in that private repository. The hosted job
 uses a repository-scoped read token and transfers only the verified compute
 bundle to the child. Configure the staging state and LXD inputs in the
-deployment repository's `microcloud-staging` environment. The child never
-receives the Source Read App key. Automatic deployment dispatch and apply
-remain gated pending the first plan rehearsal.
+deployment repository's `microcloud-staging` environment. Set
+`MICROCLOUD_INITIALIZE_UPLOADS=true` for the first apply so the retained block
+volume receives a filesystem; keep it stable afterwards because the value is
+part of the bootstrap trigger. The child never receives the Source Read App
+key. Automatic deployment dispatch remains gated; apply is a manual workflow
+input.
 
 Set `MICROCLOUD_STAGING_RUNNER_ROUTE=private-repository` in GasPeep before
 enabling its bootstrap request. Its workflow then requests the runner without
