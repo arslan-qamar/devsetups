@@ -157,3 +157,26 @@ remain gated pending the first plan rehearsal.
 Set `MICROCLOUD_STAGING_RUNNER_ROUTE=private-repository` in GasPeep before
 enabling its bootstrap request. Its workflow then requests the runner without
 trying to run Terraform in the application repository.
+
+### Prepare the runner networks on an existing host
+
+From the physical MicroCloud host, review the management vars and set
+`management_ci_runner_network: true`. Then run:
+
+```sh
+ansible-playbook -i localhost, host/microcloud-management/child-network.yml --ask-become-pass
+```
+
+This playbook prepares the missing workload bridge, dedicated runner bridge
+and `ci-runners` project on the existing local storage pool. It does not run
+MicroCloud initialization. Keep the opt-in in the management vars for future
+VM provisioning. It refuses overlapping host routes and incompatible existing
+networks or runner profiles. It installs host isolation before creating the
+runner bridge.
+
+Before setting `isolation_verified: true` in the management runner settings,
+test from a disposable runner guest that GitHub, package HTTPS and the LXD
+API are reachable, and that the management VM, LAN, workload network and peer
+runner guests are inaccessible. This plan-only route blocks runner access to
+the workload network. Add a separate scoped K3s API rule when a deployment
+workflow needs it.

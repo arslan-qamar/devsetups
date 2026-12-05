@@ -1,0 +1,171 @@
+---
+- name: Prepare the isolated MicroCloud child runner network
+  hosts: localhost
+  connection: local
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ management_vars_file | default('management.vars.yml') }}"
+  vars:
+    management_bridge: mc-mgmt
+    runner_profile_devices:
+      root: {type: disk, pool: local, path: /, size: 20GiB}
+      eth0: {type: nic, network: mc-ci-runners, security.port_isolation: 'true', security.mac_filtering: 'true', security.ipv4_filtering: 'true'}
+    networks:
+      - {name: mc-workloads, address: 172.28.241.1/24}
+      - {name: mc-ci-runners, address: 172.28.242.1/24}
+  tasks:
+    - name: Require reviewed host settings and explicit runner network opt-in
+      ansible.builtin.assert:
+        that:
+          - management_ci_runner_network | default(false) | bool
+          - management_workload_bridge == 'mc-workloads'
+          - management_workload_cidr == '172.28.241.0/24'
+          - management_workload_gateway == '172.28.241.1'
+          - management_egress_interface is match('^[a-zA-Z0-9_.-]+$')
+          - management_workload_egress_interface is match('^[a-zA-Z0-9_.-]+$')
+          - management_egress_gateway is match('^[0-9.]+$')
+          - management_lxd_address is match('^[0-9.]+$')
+          - management_cluster_peer_addresses | reject('match', '^[0-9.]+$') | list | length == 0
+        fail_msg: Review the management vars and set management_ci_runner_network to true.
+
+    - name: Inspect live LXD networks before making changes
+      ansible.builtin.command:
+        argv: [/snap/bin/lxc, network, list, --project, default, --format=json]
+      register: child_network_inventory
+      changed_when: false
+
+    - name: Verify any existing requested networks match the rollout settings
+      ansible.builtin.assert:
+        that:
+          - item.managed
+          - item.type == 'bridge'
+          - item.config['ipv4.address'] == desired_network.address
+          - item.config['ipv4.nat'] == 'true'
+          - item.config['ipv6.address'] == 'none'
+        fail_msg: Existing network differs from the approved settings. Review it before continuing.
+      loop: "{{ child_network_inventory.stdout | from_json | selectattr('name', 'in', networks | map(attribute='name') | list) | list }}"
+      vars:
+        desired_network: "{{ networks | selectattr('name', 'equalto', item.name) | first }}"
+
+    - name: Read the host IPv4 routes for overlap detection
+      ansible.builtin.command: ip -j -4 route show table all
+      register: child_routes
+      changed_when: false
+
+    - name: Reject address ranges that overlap existing connected routes
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import ipaddress
+            import json
+            import sys
+
+            expected = {"mc-workloads": "172.28.241.0/24", "mc-ci-runners": "172.28.242.0/24"}
+            for route in json.load(sys.stdin):
+                if route.get("dst") in (None, "default") or route.get("type") in ("unreachable", "local", "broadcast"):
+                    continue
+                network = ipaddress.ip_network(route["dst"], strict=False)
+                for bridge, subnet in expected.items():
+                    if route.get("dev") != bridge and network.overlaps(ipaddress.ip_network(subnet)):
+                        raise SystemExit(f"{bridge} overlaps the existing {network} route")
+        stdin: "{{ child_routes.stdout }}"
+      changed_when: false
+
+    - name: Verify the platform storage pool exists
+      ansible.builtin.command:
+        argv: [/snap/bin/lxc, storage, show, local]
+      changed_when: false
+
+    - name: Verify existing management firewall service is available
+      ansible.builtin.command: systemctl is-active microcloud-management-network.service
+      changed_when: false
+
+    - name: Install the firewall rules before adding runner connectivity
+      ansible.builtin.template:
+        src: isolation.sh.j2
+        dest: /usr/local/sbin/microcloud-management-network
+        mode: '0700'
+        validate: /bin/bash -n %s
+
+    - name: Activate the runner isolation rules
+      ansible.builtin.systemd_service:
+        name: microcloud-management-network
+        state: restarted
+
+    - name: Create only missing platform networks
+      ansible.builtin.command:
+        argv: [/snap/bin/lxc, network, create, "{{ item.name }}", "ipv4.address={{ item.address }}", ipv4.nat=true, ipv6.address=none]
+      loop: "{{ networks }}"
+      when: item.name not in (child_network_inventory.stdout | from_json | map(attribute='name') | list)
+
+    - name: Load LXD project inventory
+      ansible.builtin.command:
+        argv: [/snap/bin/lxc, project, list, --format=json]
+      register: child_projects
+      changed_when: false
+
+    - name: Verify an existing ci-runners project has dedicated profiles
+      ansible.builtin.assert:
+        that: item.config['features.profiles'] == 'true'
+        fail_msg: Existing ci-runners project shares profiles. Review project ownership before continuing.
+      loop: "{{ child_projects.stdout | from_json | selectattr('name', 'equalto', 'ci-runners') | list }}"
+
+    - name: Create the platform-admin-only child runner project
+      ansible.builtin.command:
+        argv: [/snap/bin/lxc, project, create, ci-runners, --config, features.images=false, --config, features.profiles=true, --config, features.networks=false, --config, features.storage.volumes=true]
+      when: "'ci-runners' not in (child_projects.stdout | from_json | map(attribute='name') | list)"
+
+    - name: Inspect child runner profiles
+      ansible.builtin.command:
+        argv: [/snap/bin/lxc, profile, list, --project, ci-runners, --format=json]
+      register: child_profiles
+      changed_when: false
+
+    - name: Verify any existing runner profile matches
+      ansible.builtin.assert:
+        that:
+          - item.devices == runner_profile_devices
+          - "item.config == {'security.secureboot': 'true', 'limits.cpu': '2', 'limits.memory': '4GiB'}"
+      loop: "{{ child_profiles.stdout | from_json | selectattr('name', 'equalto', 'staging-runner') | list }}"
+
+    - name: Create the reviewed runner profile atomically
+      ansible.builtin.command:
+        argv: [/snap/bin/lxc, query, --request, POST, "/1.0/profiles?project=ci-runners", --data, "{{ child_profile | to_json }}"]
+      vars:
+        child_profile:
+          name: staging-runner
+          description: Dedicated staging runner VM
+          config: {security.secureboot: 'true', limits.cpu: '2', limits.memory: 4GiB}
+          devices: "{{ runner_profile_devices }}"
+      when: "'staging-runner' not in (child_profiles.stdout | from_json | map(attribute='name') | list)"
+
+    - name: Reapply routes now that both bridges exist
+      ansible.builtin.systemd_service:
+        name: microcloud-management-network
+        state: restarted
+
+    - name: Refresh runner routing when its separate uplink changes
+      ansible.builtin.copy:
+        dest: /etc/NetworkManager/dispatcher.d/90-microcloud-ci-runner-egress
+        mode: '0700'
+        content: |
+          #!/bin/sh
+          if [ "$1" = '{{ management_workload_egress_interface }}' ]; then
+            case "$2" in up|down|dhcp4-change) systemctl --no-block restart microcloud-management-network.service ;; esac
+          fi
+      when: management_workload_egress_interface != management_egress_interface
+
+    - name: Integrate with any enabled UFW policy
+      ansible.builtin.include_tasks: ufw-tasks.yml
+
+    - name: Verify bridge interfaces and rule table
+      ansible.builtin.command:
+        argv: "{{ item }}"
+      loop:
+        - [ip, link, show, mc-ci-runners]
+        - [ip, link, show, mc-workloads]
+        - [nft, list, table, inet, microcloud_management]
+      changed_when: false

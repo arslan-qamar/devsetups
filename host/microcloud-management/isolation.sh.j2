@@ -10,6 +10,14 @@ table inet microcloud_management {
     iifname "{{ management_bridge }}" ip saddr 172.28.240.2 ip daddr {{ management_lxd_address }} tcp dport 8443 accept
     iifname "{{ management_bridge }}" drop
     iifname "lo" tcp dport 8443 accept
+{% if management_ci_runner_network | default(false) | bool %}
+    iifname "mc-ci-runners" meta nfproto ipv6 drop
+    iifname "mc-ci-runners" udp sport 68 udp dport 67 accept
+    iifname "mc-ci-runners" ip saddr 172.28.242.0/24 ip daddr 172.28.242.1 udp dport 53 accept
+    iifname "mc-ci-runners" ip saddr 172.28.242.0/24 ip daddr 172.28.242.1 tcp dport 53 accept
+    iifname "mc-ci-runners" ip saddr 172.28.242.0/24 ip daddr {{ management_lxd_address }} tcp dport 8443 accept
+    iifname "mc-ci-runners" drop
+{% endif %}
 {% if management_cluster_peer_addresses | length > 0 %}
     ip saddr { {{ management_cluster_peer_addresses | join(', ') }} } tcp dport 8443 accept
 {% endif %}
@@ -38,6 +46,17 @@ table inet microcloud_management {
   }
   chain forward {
     type filter hook forward priority -20; policy accept;
+{% if management_ci_runner_network | default(false) | bool %}
+    iifname "mc-ci-runners" meta nfproto ipv6 drop
+    oifname "mc-ci-runners" meta nfproto ipv6 drop
+    iifname "mc-ci-runners" ip saddr != 172.28.242.0/24 drop
+    iifname "mc-ci-runners" ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/4, 240.0.0.0/4 } drop
+    iifname "mc-ci-runners" oifname "{{ management_workload_egress_interface }}" tcp dport { 80, 443 } accept
+    iifname "mc-ci-runners" oifname "{{ management_workload_egress_interface }}" udp dport 123 accept
+    iifname "mc-ci-runners" drop
+    oifname "mc-ci-runners" ct state established,related accept
+    oifname "mc-ci-runners" drop
+{% endif %}
     iifname "{{ management_bridge }}" meta nfproto ipv6 drop
     oifname "{{ management_bridge }}" meta nfproto ipv6 drop
     iifname "{{ management_bridge }}" ip saddr != 172.28.240.2 drop
@@ -63,6 +82,11 @@ iptables -C FORWARD -d 172.28.240.2/32 -m conntrack --ctstate ESTABLISHED,RELATE
 # These allowances still pass through the nftables protocol/destination guards above.
 iptables -C FORWARD -i {{ management_workload_bridge }} -o {{ management_workload_egress_interface }} -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -i {{ management_workload_bridge }} -o {{ management_workload_egress_interface }} -j ACCEPT
 iptables -C FORWARD -o {{ management_workload_bridge }} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -o {{ management_workload_bridge }} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+{% if management_ci_runner_network | default(false) | bool %}
+# The nftables chains above still enforce the source, destination and ports.
+iptables -C FORWARD -i mc-ci-runners -o {{ management_workload_egress_interface }} -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -i mc-ci-runners -o {{ management_workload_egress_interface }} -j ACCEPT
+iptables -C FORWARD -o mc-ci-runners -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT 2>/dev/null || iptables -I FORWARD 1 -o mc-ci-runners -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+{% endif %}
 # Install a terminal route before the source rule, so missing Wi-Fi cannot use the main table.
 ip route replace unreachable default table 240 metric 32767
 ip rule show | grep -q 'from 172.28.240.0/24 lookup 240' || ip rule add priority 10240 from 172.28.240.0/24 table 240
@@ -80,3 +104,19 @@ fi
 sysctl -w net.ipv4.ip_forward=1
 sysctl -w net.ipv4.conf.{{ management_bridge }}.rp_filter=2
 sysctl -w net.ipv4.conf.{{ management_egress_interface }}.rp_filter=2
+{% if management_ci_runner_network | default(false) | bool %}
+# Bind runner egress to the same uplink as the workload network.
+ip route replace unreachable default table 242 metric 32767
+ip rule show | grep -q 'from 172.28.242.0/24 lookup 242' || ip rule add priority 10242 from 172.28.242.0/24 lookup 242
+if ip link show mc-ci-runners >/dev/null 2>&1; then
+  sysctl -w net.ipv4.conf.mc-ci-runners.rp_filter=2
+  sysctl -w net.ipv4.conf.{{ management_workload_egress_interface }}.rp_filter=2
+  ip route replace 172.28.242.0/24 dev mc-ci-runners table 242
+  if ip -4 route show default dev {{ management_workload_egress_interface }} | grep -q '^default via '; then
+    runner_gateway=$(ip -4 route show default dev {{ management_workload_egress_interface }} | awk '/^default via / {print $3; exit}')
+    ip route replace default via "$runner_gateway" dev {{ management_workload_egress_interface }} table 242 metric 100
+  else
+    ip route del default table 242 metric 100 2>/dev/null || true
+  fi
+fi
+{% endif %}

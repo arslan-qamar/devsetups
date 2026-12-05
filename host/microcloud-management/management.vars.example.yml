@@ -9,3 +9,4 @@ management_workload_bridge: lxdfan0
 management_workload_gateway: 240.252.0.1
 management_workload_egress_interface: ens7
 management_cluster_peer_addresses: [192.168.0.14, 192.168.0.27]
+management_ci_runner_network: false
