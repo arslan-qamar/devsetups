@@ -2,3 +2,6 @@
 github_runner_group: ""
 github_runner_version: 2.338.2
 github_runner_sha256: baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40
+# Disable only for runners that execute snap-confined tools; snap-confine
+# needs its setuid transition and otherwise fails with a missing capability.
+github_runner_no_new_privileges: true

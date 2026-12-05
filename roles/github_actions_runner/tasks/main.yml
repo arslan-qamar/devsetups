@@ -83,13 +83,14 @@
       Restart=always
       RestartSec=15
       UMask=0077
-      NoNewPrivileges=true
+      NoNewPrivileges={{ github_runner_no_new_privileges | bool | ternary('true', 'false') }}
       ProtectSystem=full
       ProtectHome=read-only
       ReadWritePaths=/home/{{ github_runner_user }} {{ github_runner_root }}
       PrivateTmp=true
       [Install]
       WantedBy=multi-user.target
+  notify: Restart runner service
 - name: Start deployment runner
   ansible.builtin.systemd_service:
     name: "{{ github_runner_service }}"

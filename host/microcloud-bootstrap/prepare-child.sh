@@ -61,7 +61,15 @@ case "${1:-}" in
     for denied in default ci-runners; do
       case "$(check "/1.0/instances?project=$denied")" in 403|404) ;; *) exit 1 ;; esac
     done
-    case "$(check /1.0/certificates)" in 403|404) ;; *) exit 1 ;; esac
+    # LXD 6 lists the identities the caller may view. A restricted client may
+    # see its own certificate, so require exactly that one and no other.
+    fingerprint=$(openssl x509 -in "$identity/client.crt" -outform DER | sha256sum | cut -d' ' -f1)
+    visible=$(runuser -u "$runner_user" -- curl -sS --max-time 8 \
+      "${resolution[@]}" --cacert "$identity/server.crt" --key "$identity/client.key" \
+      --cert "$identity/client.crt" "$address/1.0/certificates" |
+      jq -r '.metadata | sort | join(",")')
+    [[ "$visible" == "/1.0/certificates/$fingerprint" ]]
+    [[ "$(check "/1.0/certificates/$fingerprint")" == 200 ]]
     ;;
   registered)
     if [[ -s "$runner_root/.runner" ]]; then echo yes; else echo no; fi

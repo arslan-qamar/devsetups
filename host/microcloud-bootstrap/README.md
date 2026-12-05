@@ -40,6 +40,9 @@ Use a short-lived operator-issued registration token. Supply provisioning
 secrets through a protected store. This playbook installs the runner service.
 Its LXD management access and approved workflow should be configured separately
 after the execution boundary is verified.
+The bootstrap runner disables `NoNewPrivileges` because the snap-confined `lxc`
+client relies on `snap-confine`'s setuid transition; ordinary job runners keep
+the default hardening.
 
 Before activating GasPeep bootstrap, provision the dedicated VM in
 `ci-runners`, complete its network and restricted client identity checks, and
@@ -47,6 +50,12 @@ verify GitHub runner group access and readiness from the approved workflow. The
 existing management network rules allow LXD API access from the management
 guest. Apply and test the separate runner network policy before opening access
 from an application runner.
+
+On the pinned LXD 6 release, a restricted client can read the certificate
+identities it is entitled to view. The child probe therefore requires its own
+certificate to be the only visible entry, rather than expecting
+`/1.0/certificates` itself to return 403. Other projects, other identities and
+identity creation remain denied.
 
 The 2026-12-05 read-only check found that `arslan-qamar/devsetups` is public,
 GitHub reports both current `main` branches as unprotected,

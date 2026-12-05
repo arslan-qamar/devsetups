@@ -10,6 +10,9 @@
     github_runner_repository: "{{ microcloud_bootstrap_repository }}"
     github_runner_label: microcloud-platform-bootstrap
     github_runner_service: microcloud-bootstrap-runner
+    # snap-confined lxc needs snap-confine's setuid transition, which
+    # NoNewPrivileges blocks. Keep the default hardening for job runners.
+    github_runner_no_new_privileges: false
   tasks:
     - name: Require a repository-scoped registration in the management guest
       ansible.builtin.assert:
