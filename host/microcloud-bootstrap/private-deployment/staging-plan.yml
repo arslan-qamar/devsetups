@@ -1,4 +1,4 @@
-name: Plan or apply GasPeep staging on MicroCloud
+name: Manage GasPeep staging on MicroCloud
 
 on:
   workflow_dispatch:
@@ -8,11 +8,14 @@ on:
         required: true
         type: string
       operation:
-        description: Plan the reviewed compute changes, or apply them
+        description: Plan or apply compute, or deploy the approved backend build
         required: true
         type: choice
-        options: [plan, apply]
+        options: [plan, apply, deploy]
         default: plan
+      build_run_id:
+        description: Successful GasPeep build-only workflow run ID (required for deploy)
+        type: string
 
 permissions: {}
 
@@ -28,6 +31,7 @@ jobs:
     outputs:
       artifact_name: ${{ steps.bundle.outputs.name }}
       bundle_digest: ${{ steps.bundle.outputs.digest }}
+      image_ref: ${{ steps.image.outputs.ref }}
     steps:
       - uses: actions/create-github-app-token@67018539274d69449ef7c02e8e71183d1719ab42 # v2.1.4
         id: source
@@ -37,6 +41,7 @@ jobs:
           owner: arslan-qamar
           repositories: gaspeep
           permission-contents: read
+          permission-actions: read
       - name: Verify the approved revision is GasPeep main
         env:
           GH_TOKEN: ${{ steps.source.outputs.token }}
@@ -52,14 +57,36 @@ jobs:
           ref: ${{ inputs.source_sha }}
           token: ${{ steps.source.outputs.token }}
           persist-credentials: false
-      - name: Package only the reviewed compute inputs
+      - name: Verify backend build provenance and read its image digest
+        if: inputs.operation == 'deploy'
+        id: image
+        env:
+          GH_TOKEN: ${{ steps.source.outputs.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          BUILD_RUN_ID: ${{ inputs.build_run_id }}
+        run: |
+          [[ "$BUILD_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          gh api "repos/arslan-qamar/gaspeep/actions/runs/$BUILD_RUN_ID" | jq -e --arg sha "$SOURCE_SHA" '
+            .repository.id == 1150462102 and
+            .head_repository.id == 1150462102 and
+            .path == ".github/workflows/release-build.yml" and
+            .head_branch == "main" and .head_sha == $sha and
+            .event == "workflow_dispatch" and .conclusion == "success"
+          ' >/dev/null
+          gh run download "$BUILD_RUN_ID" --repo arslan-qamar/gaspeep \
+            --name backend-image-microcloud --dir "$RUNNER_TEMP/backend-image"
+          image=$(cat "$RUNNER_TEMP/backend-image/backend-image.txt")
+          [[ "$image" =~ ^ghcr\.io/arslan-qamar/gaspeep@sha256:[a-f0-9]{64}$ ]]
+          printf 'ref=%s\n' "$image" >> "$GITHUB_OUTPUT"
+      - name: Package the reviewed compute and release files
         id: bundle
         env:
           SOURCE_SHA: ${{ inputs.source_sha }}
         run: |
           [[ "$(git rev-parse HEAD)" == "$SOURCE_SHA" ]]
           git archive --format=tar --output="$RUNNER_TEMP/staging.tar" HEAD \
-            deploy/microcloud deploy/staging/common.sh deploy/terraform/staging-microcloud
+            deploy/microcloud deploy/staging/common.sh deploy/staging/deploy-backend.sh \
+            deploy/terraform/staging-microcloud deploy/helm/gaspeep
           digest=$(sha256sum "$RUNNER_TEMP/staging.tar" | cut -d ' ' -f 1)
           printf 'name=gaspeep-staging-%s-%s\ndigest=%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$digest" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -71,6 +98,7 @@ jobs:
 
   compute:
     needs: prepare
+    if: inputs.operation != 'deploy'
     runs-on: [self-hosted, Linux, X64, microcloud-gaspeep-staging]
     environment: microcloud-staging
     timeout-minutes: 25
@@ -101,3 +129,63 @@ jobs:
           tar -xf "$BUNDLE_DIR/staging.tar" -C "$work_dir" --no-same-owner
           cd "$work_dir"
           bash deploy/microcloud/apply-compute.sh
+
+
+  deploy:
+    needs: prepare
+    if: inputs.operation == 'deploy'
+    runs-on: [self-hosted, Linux, X64, microcloud-gaspeep-staging]
+    environment: microcloud-staging
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.prepare.outputs.artifact_name }}
+          path: ${{ runner.temp }}/gaspeep-staging-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Install verified Helm and kubectl binaries for this run
+        shell: bash
+        run: |
+          tools=$(mktemp -d "$RUNNER_TEMP/gaspeep-tools.XXXXXX")
+          cd "$tools"
+          kubectl_base=https://dl.k8s.io/release/v1.35.0/bin/linux/amd64
+          curl -fsS --retry 3 "$kubectl_base/kubectl" -o kubectl
+          kubectl_sum=$(curl -fsS --retry 3 "$kubectl_base/kubectl.sha256")
+          [[ "$kubectl_sum" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  kubectl\n' "$kubectl_sum" | sha256sum --check --status
+          chmod 0700 kubectl
+          helm_archive=helm-v3.19.0-linux-amd64.tar.gz
+          curl -fsS --retry 3 "https://get.helm.sh/$helm_archive" -o "$helm_archive"
+          helm_sum=$(curl -fsS --retry 3 "https://get.helm.sh/$helm_archive.sha256")
+          [[ "$helm_sum" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s  %s\n' "$helm_sum" "$helm_archive" | sha256sum --check --status
+          tar -xzf "$helm_archive" --strip-components=1 linux-amd64/helm
+          printf '%s\n' "$tools" >> "$GITHUB_PATH"
+          printf 'GASPEEP_TOOLS_DIR=%s\n' "$tools" >> "$GITHUB_ENV"
+      - name: Deploy the approved image and verify the staging rollout
+        env:
+          BUNDLE_DIR: ${{ runner.temp }}/gaspeep-staging-${{ github.run_id }}-${{ github.run_attempt }}
+          BUNDLE_DIGEST: ${{ needs.prepare.outputs.bundle_digest }}
+          IMAGE_REF: ${{ needs.prepare.outputs.image_ref }}
+          STAGING_KUBECONFIG_B64: ${{ secrets.STAGING_KUBECONFIG_B64 }}
+          MICROCLOUD_K3S_SERVER: ${{ vars.MICROCLOUD_K3S_SERVER }}
+          MIGRATION_DATABASE_URL: ${{ secrets.STAGING_MIGRATION_DATABASE_URL }}
+          RUNTIME_ENV_FILE: ${{ secrets.STAGING_RUNTIME_ENV_FILE }}
+          GHCR_PULL_USERNAME: ${{ vars.STAGING_GHCR_PULL_USERNAME }}
+          GHCR_PULL_TOKEN: ${{ secrets.STAGING_GHCR_PULL_TOKEN }}
+        run: |
+          [[ "$BUNDLE_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$IMAGE_REF" =~ ^ghcr\.io/arslan-qamar/gaspeep@sha256:[a-f0-9]{64}$ ]]
+          work_dir=$(mktemp -d "$RUNNER_TEMP/gaspeep-release.XXXXXX")
+          trap 'rm -rf -- "$work_dir" "$BUNDLE_DIR"' EXIT
+          printf '%s  %s\n' "$BUNDLE_DIGEST" "$BUNDLE_DIR/staging.tar" | sha256sum --check --status
+          tar -xf "$BUNDLE_DIR/staging.tar" -C "$work_dir" --no-same-owner
+          cd "$work_dir"
+          printf '%s\n' "$IMAGE_REF" > backend-image.txt
+          bash deploy/microcloud/deploy-staging.sh backend-image.txt
+      - name: Remove deployment tooling and the release bundle
+        if: always()
+        env:
+          BUNDLE_DIR: ${{ runner.temp }}/gaspeep-staging-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          if [[ -n "${GASPEEP_TOOLS_DIR:-}" ]]; then rm -rf -- "$GASPEEP_TOOLS_DIR"; fi
+          rm -rf -- "$BUNDLE_DIR"

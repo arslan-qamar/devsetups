@@ -217,3 +217,23 @@ Doppler and marks isolation verified only after the guest checks and cleanup
 pass. It reuses matching existing credentials and refuses a conflicting trust
 entry. App keys, private client keys, and rendered runtime settings remain
 outside the repository.
+
+### Deploy the GasPeep staging backend
+
+After initial cluster setup, sync only the staging deployment inputs from
+`gaspeep/stg` and the namespace-scoped K3s kubeconfig to the private deployment
+repository's `microcloud-staging` environment:
+
+```sh
+python3 host/microcloud-bootstrap/private-deployment/sync-staging-inputs.py --k3s-ip 172.28.241.252
+```
+
+Use the current node IP after a VM replacement. Run the GasPeep
+`release-build.yml` workflow manually on `main` to publish a multi-architecture
+candidate image without starting OCI staging. When the build succeeds, run
+`staging-plan.yml` in the private deployment repository with operation
+`deploy`, the same GasPeep commit SHA, and the successful build run ID.
+The workflow validates build provenance, reads the digest artifact, and sends
+the verified chart bundle to the dedicated runner. It checks the existing
+uploads claim, installs the chart in `gaspeep`, and waits for the API and both
+workers. Preserve the namespace and static storage objects across Helm upgrades.
