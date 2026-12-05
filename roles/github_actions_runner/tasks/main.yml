@@ -1,4 +1,18 @@
 ---
+- name: Validate runner configuration
+  ansible.builtin.assert:
+    that:
+      - github_runner_user is match('^[a-z][a-z0-9_-]{0,30}$')
+      - github_runner_root is match('^/opt/[a-z0-9-]+$')
+      - github_runner_name is match('^[a-zA-Z0-9_-]+$')
+      - github_runner_repository is match('^https://github[.]com/[a-zA-Z0-9_-]+(/[a-zA-Z0-9_.-]+)?$')
+      - github_runner_label is match('^[a-zA-Z0-9_-]+$')
+      - github_runner_service is match('^[a-z0-9-]+$')
+      - github_runner_group is match('^[a-zA-Z0-9 _-]*$')
+      - github_runner_group == '' or github_runner_repository.split('/') | length == 4
+      - github_runner_version is match('^[0-9]+[.][0-9]+[.][0-9]+$')
+      - github_runner_sha256 is match('^[0-9a-f]{64}$')
+
 - name: Install runner support packages
   ansible.builtin.apt:
     name: [acl, curl, git, jq, unzip, python3, openssl, ca-certificates, libicu74]
@@ -38,19 +52,13 @@
   register: github_runner_registered
 - name: Register with a short-lived operator-issued token
   ansible.builtin.command:
-    argv:
-      - "{{ github_runner_root }}/config.sh"
-      - --unattended
-      - --url
-      - "{{ github_runner_repository }}"
-      - --token
-      - "{{ github_runner_registration_token }}"
-      - --name
-      - "{{ github_runner_name }}"
-      - --labels
-      - "{{ github_runner_label }}"
-      - --work
-      - _work
+    argv: >-
+      {{ [github_runner_root ~ '/config.sh', '--unattended',
+          '--url', github_runner_repository,
+          '--token', github_runner_registration_token,
+          '--name', github_runner_name, '--labels', github_runner_label,
+          '--work', '_work'] +
+         (['--runnergroup', github_runner_group] if github_runner_group else []) }}
     chdir: "{{ github_runner_root }}"
   become: true
   become_user: "{{ github_runner_user }}"
@@ -60,11 +68,11 @@
   when: not github_runner_registered.stat.exists
 - name: Install runner service
   ansible.builtin.copy:
-    dest: /etc/systemd/system/gaspeep-release-runner.service
+    dest: "/etc/systemd/system/{{ github_runner_service }}.service"
     mode: '0644'
     content: |
       [Unit]
-      Description=GasPeep MicroCloud deployment runner
+      Description=GitHub Actions runner {{ github_runner_name }}
       After=network-online.target
       Wants=network-online.target
       [Service]
@@ -84,7 +92,7 @@
       WantedBy=multi-user.target
 - name: Start deployment runner
   ansible.builtin.systemd_service:
-    name: gaspeep-release-runner
+    name: "{{ github_runner_service }}"
     enabled: true
     state: started
     daemon_reload: true

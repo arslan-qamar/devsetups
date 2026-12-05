@@ -1,0 +1,98 @@
+---
+- name: Connect the broker management VM to Cloudflare
+  hosts: management
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Check management guest SSH
+      ansible.builtin.raw: /usr/bin/true
+      become: false
+      changed_when: false
+      tags: preflight
+
+    - name: Verify the loopback broker rejects unauthenticated requests
+      become: false
+      ansible.builtin.uri:
+        url: http://127.0.0.1:8080/v1/requests
+        method: POST
+        status_code: 401
+        return_content: true
+        use_proxy: false
+        timeout: 5
+      register: broker_response
+      until: broker_response.status == 401
+      retries: 3
+      delay: 2
+      failed_when: >-
+        broker_response.status != 401 or
+        (broker_response.json | default({})).get('error') != 'Bearer token required'
+      tags: preflight
+
+    - name: Add Cloudflare package signing key
+      ansible.builtin.get_url:
+        url: https://pkg.cloudflare.com/cloudflare-main.gpg
+        dest: /usr/share/keyrings/cloudflare-main.gpg
+        mode: '0644'
+
+    - name: Add Cloudflare signed package repository
+      ansible.builtin.copy:
+        dest: /etc/apt/sources.list.d/devsetups-cloudflared.list
+        content: |
+          deb [signed-by=/usr/share/keyrings/cloudflare-main.gpg] https://pkg.cloudflare.com/cloudflared any main
+        mode: '0644'
+
+    - name: Install the guest tunnel connector
+      ansible.builtin.apt:
+        name: cloudflared
+        state: present
+        update_cache: true
+
+    - name: Store the connector token for this service
+      ansible.builtin.copy:
+        dest: /etc/microcloud-broker-tunnel.token
+        content: "{{ broker_tunnel_token }}"
+        owner: root
+        group: root
+        mode: '0600'
+      register: broker_tunnel_credential
+      no_log: true
+      diff: false
+
+    - name: Install the connector service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/microcloud-broker-tunnel.service
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=MicroCloud broker Cloudflare Tunnel
+          After=network-online.target
+          Wants=network-online.target
+
+          [Service]
+          DynamicUser=true
+          LoadCredential=tunnel-token:/etc/microcloud-broker-tunnel.token
+          ExecStart=/usr/bin/cloudflared tunnel --no-autoupdate --protocol http2 --edge-ip-version 4 --metrics 127.0.0.1:20243 run --token-file %d/tunnel-token
+          Restart=on-failure
+          RestartSec=5s
+          NoNewPrivileges=true
+          PrivateTmp=true
+
+          [Install]
+          WantedBy=multi-user.target
+      register: broker_tunnel_unit
+
+    - name: Start the connector service
+      ansible.builtin.systemd_service:
+        name: microcloud-broker-tunnel
+        enabled: true
+        daemon_reload: true
+        state: "{{ 'restarted' if broker_tunnel_credential.changed or broker_tunnel_unit.changed else 'started' }}"
+
+    - name: Wait for the connector to reach Cloudflare
+      ansible.builtin.uri:
+        url: http://127.0.0.1:20243/ready
+        use_proxy: false
+      register: broker_tunnel_ready
+      until: broker_tunnel_ready.status == 200
+      retries: 20
+      delay: 3

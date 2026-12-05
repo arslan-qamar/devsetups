@@ -44,6 +44,8 @@ table inet microcloud_management {
     iifname "{{ management_bridge }}" ip daddr {{ management_workload_cidr }} oifname "{{ management_workload_bridge }}" tcp dport 6443 accept
     iifname "{{ management_bridge }}" ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 240.0.0.0/8 } drop
     iifname "{{ management_bridge }}" oifname != "{{ management_egress_interface }}" drop
+    # Cloudflare Tunnel HTTP/2 connector egress on the two published edge ranges.
+    iifname "{{ management_bridge }}" ip daddr { 198.41.192.0/24, 198.41.200.0/24 } tcp dport 7844 accept
     iifname "{{ management_bridge }}" tcp dport { 443, 80 } accept
     iifname "{{ management_bridge }}" udp dport { 53, 123 } accept
     iifname "{{ management_bridge }}" tcp dport 53 accept

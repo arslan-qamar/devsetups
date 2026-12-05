@@ -16,6 +16,51 @@ To set up the basic tooling environment, run the following command:
 wget --header="Cache-Control: no-cache" -qO- "https://raw.githubusercontent.com/arslan-qamar/devsetups/refs/heads/main/bootstrap.sh?ts=$(date +%s)" | bash -s "main.yml" "localhost," "local" "install" "deps,devbox,docker,githubcli,vscode"
 ```
 
+## Set up the MicroCloud broker GitHub Apps
+
+Run the registration helper from the Dev Setups checkout:
+
+```bash
+python3 host/microcloud-bootstrap/setup-github-app.py register source-read --owner arslan-qamar --environment stg
+python3 host/microcloud-bootstrap/setup-github-app.py register platform-dispatch --owner arslan-qamar --environment stg
+```
+
+Open the loopback link each command prints and approve the GitHub registration.
+For an organization owner, add `--organization` and use its login in `--owner`.
+Install each App with **Only select repositories**.
+
+- **Source Read** requests Contents read and Actions read. Select GasPeep and any other explicitly approved application repositories owned by the same account.
+- **Platform Dispatch** requests Contents read and Actions write. Select only the private repository that will host the bootstrap workflow. The public Dev Setups repository is not that target.
+
+After installing, run the same script with `verify` in place of `register` and
+add `--repository OWNER/REPO` for the application or private platform target,
+respectively. It reports the App ID, installation ID and the private key file
+path. Pass the same `--environment` to verification. Environment-specific
+credentials live under `~/.config/microcloud-bootstrap/apps/<environment>/<role>/`
+with owner-only permissions. Omit `--environment` when verifying credentials
+already created with the original directory layout.
+
+After verification, the script offers to store the App ID, installation ID and
+full PEM in the Doppler project `mc-creds`, config `stg` or `prd`. Sign in to
+Doppler before opting in. Run the two registrations again with `--environment prd`
+when production has its own broker setup and private dispatch target. Using
+separate Apps gives staging and production independently revocable credentials.
+Each Dispatch App should be installed only on its environment's private
+platform repository to keep Actions write access separate.
+
+The saved names use the prefixes
+`MICROCLOUD_SOURCE_READ` and `MICROCLOUD_PLATFORM_DISPATCH`, each with
+`_APP_ID`, `_INSTALLATION_ID` and `_PRIVATE_KEY`. PEMs are uploaded as masked
+secrets. The helper preserves matching entries and refuses to replace a
+different value. The staging broker setup wizard reads these credentials from
+`mc-creds/stg` using the provisioning host's Doppler login.
+
+The broker reads one reviewed platform policy. Add application repositories to
+the trusted Source Read installation in GitHub. The broker discovers each
+approved caller from its signed job identity, checks that installation, and
+applies the shared staging policy to the project's checked-in definition.
+See the [broker setup guide](host/microcloud-bootstrap/broker.md).
+
 ## Run individual VM provisioning steps
 
 For Ubuntu project profiles, run these commands from the directory of the running VM (for example, `dev vms/portfoliozen`). To rerun the profile’s selected Ansible roles using the playbook and roles already uploaded to the guest, use:

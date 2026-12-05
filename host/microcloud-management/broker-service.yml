@@ -1,0 +1,107 @@
+---
+- name: Install the MicroCloud broker on the management VM
+  hosts: management
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Install broker runtime packages
+      ansible.builtin.apt:
+        name: [python3-venv, gunicorn]
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Create broker directories
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - {path: /opt/microcloud-bootstrap, mode: '0755'}
+        - {path: /etc/microcloud-bootstrap, mode: '0700'}
+
+    - name: Install broker source
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../microcloud-bootstrap/{{ item }}"
+        dest: "/opt/microcloud-bootstrap/{{ item }}"
+        owner: root
+        group: root
+        mode: '0644'
+      loop: [broker.py, broker_github.py, broker_wsgi.py, project_definition.py, requirements.txt]
+      notify: Restart broker
+
+    - name: Install pinned Python dependencies
+      ansible.builtin.pip:
+        requirements: /opt/microcloud-bootstrap/requirements.txt
+        virtualenv: /opt/microcloud-bootstrap/venv
+        virtualenv_command: python3 -m venv
+        virtualenv_site_packages: true
+      notify: Restart broker
+
+    - name: Install broker config and App credentials
+      ansible.builtin.copy:
+        src: "{{ item.source }}"
+        dest: "/etc/microcloud-bootstrap/{{ item.name }}"
+        owner: root
+        group: root
+        mode: '0600'
+      loop:
+        - {source: "{{ broker_config_source }}", name: config.json}
+        - {source: "{{ broker_dispatch_key_source }}", name: dispatch-app.pem}
+        - {source: "{{ broker_source_read_key_source }}", name: source-read-app.pem}
+      no_log: true
+      diff: false
+      notify: Restart broker
+
+    - name: Install broker service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/microcloud-bootstrap.service
+        owner: root
+        group: root
+        mode: '0644'
+        content: |
+          [Unit]
+          Description=MicroCloud bootstrap request broker
+          After=network-online.target
+          Wants=network-online.target
+
+          [Service]
+          DynamicUser=true
+          StateDirectory=microcloud-bootstrap
+          StateDirectoryMode=0700
+          WorkingDirectory=/opt/microcloud-bootstrap
+          LoadCredential=config.json:/etc/microcloud-bootstrap/config.json
+          LoadCredential=dispatch-app.pem:/etc/microcloud-bootstrap/dispatch-app.pem
+          LoadCredential=source-read-app.pem:/etc/microcloud-bootstrap/source-read-app.pem
+          Environment=MICROCLOUD_BROKER_CONFIG=%d/config.json
+          Environment=PYTHONDONTWRITEBYTECODE=1
+          ExecStart=/opt/microcloud-bootstrap/venv/bin/python /usr/bin/gunicorn --bind 127.0.0.1:8080 --threads 4 broker_wsgi:application
+          Restart=on-failure
+          RestartSec=3
+          NoNewPrivileges=true
+          ProtectSystem=strict
+          ProtectHome=true
+          PrivateTmp=true
+
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart broker
+
+    - name: Enable the broker service
+      ansible.builtin.systemd_service:
+        name: microcloud-bootstrap
+        enabled: true
+        daemon_reload: true
+        state: started
+
+    - name: Apply pending broker changes before checking readiness
+      ansible.builtin.meta: flush_handlers
+
+  handlers:
+    - name: Restart broker
+      ansible.builtin.systemd_service:
+        name: microcloud-bootstrap
+        daemon_reload: true
+        state: restarted

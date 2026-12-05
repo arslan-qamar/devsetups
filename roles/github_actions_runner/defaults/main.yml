@@ -1,8 +1,4 @@
 ---
-github_runner_user: gaspeep-release
-github_runner_root: /opt/gaspeep-runner
-github_runner_name: microcloud-gaspeep-staging-lab
-github_runner_repository: https://github.com/arslan-qamar/gaspeep
-github_runner_label: microcloud-gaspeep-staging
+github_runner_group: ""
 github_runner_version: 2.338.2
 github_runner_sha256: baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40

@@ -1,0 +1,13 @@
+{
+  "project": "example-staging",
+  "pool": "local",
+  "network": "mc-workloads",
+  "root_size_gib": 20,
+  "cluster_target": "allow",
+  "limits": {
+    "virtual_machines": 2,
+    "cpu": 4,
+    "memory_gib": 6,
+    "disk_gib": 60
+  }
+}

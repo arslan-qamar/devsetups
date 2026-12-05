@@ -163,7 +163,7 @@ class ConfigurationTests(unittest.TestCase):
             variables = Path(directory) / 'reviewed management.yml'
             variables.touch()
             with mock.patch.object(wizard, 'choose', side_effect=['Apply bootstrap', 'Use an existing vars file']), \
-                    mock.patch.object(wizard, 'confirm', return_value=True), \
+                    mock.patch.object(wizard, 'confirm', side_effect=[True, False, False]), \
                     mock.patch('builtins.input', return_value=str(variables)), \
                     mock.patch.object(wizard.subprocess, 'run') as run:
                 wizard.next_step(Path('/tmp/host vars.yml'))
@@ -171,6 +171,24 @@ class ConfigurationTests(unittest.TestCase):
             self.assertIn(str(wizard.HERE / 'microcloud.yml'), bootstrap)
             self.assertIn(str(wizard.HERE / 'microcloud-management' / 'provision.yml'), management)
             self.assertEqual(json.loads(management[-1]), {'management_vars_file': str(variables)})
+
+    def test_management_tunnel_runs_after_vm_provisioning_when_approved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            variables = Path(directory) / 'management.yml'
+            key = Path(directory) / 'management-key'
+            variables.touch()
+            key.touch()
+            with mock.patch.object(wizard, 'choose', return_value='Use an existing vars file'), \
+                    mock.patch.object(wizard, 'confirm', side_effect=[True, False, True]), \
+                    mock.patch('builtins.input', side_effect=[str(variables), str(key)]), \
+                    mock.patch.object(wizard.subprocess, 'run') as run:
+                wizard.offer_management_vm(Path('/tmp/host vars.yml'))
+            management, tunnel = [call.args[0] for call in run.call_args_list]
+            self.assertIn(str(wizard.HERE / 'microcloud-management' / 'provision.yml'), management)
+            self.assertEqual(tunnel[-4:], [
+                str(wizard.HERE / 'microcloud-management' / 'configure-broker-tunnel.py'),
+                '--setup-broker', '--private-key', str(key),
+            ])
 
     def test_generate_management_vars_uses_host_defaults(self):
         import yaml
