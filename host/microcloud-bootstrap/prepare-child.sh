@@ -31,6 +31,9 @@ case "${1:-}" in
       runuser -u "$runner_user" -- sh -c 'umask 077; openssl req -x509 -newkey rsa:3072 -sha256 -nodes -days 365 -subj /CN=microcloud-child-runner -keyout "$1/client.key" -out "$1/client.crt"' sh "$identity"
     fi
     install -m 0644 /root/microcloud-lxd-server.crt "$identity/server.crt"
+    if [[ ! -x /snap/lxd/current/bin/lxc ]]; then
+      snap install lxd --channel=5.21/stable
+    fi
     if [[ ! -x /usr/local/bin/terraform ]]; then (
       version=1.13.5
       work=$(mktemp -d)

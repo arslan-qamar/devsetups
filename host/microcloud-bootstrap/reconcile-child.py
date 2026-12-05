@@ -112,12 +112,14 @@ def github_access(claim, settings):
 def deployment_repository_access(claim, settings):
     target = settings["deployment_repository"]
     repository = target["repository"]
+    same_repository = repository.casefold() == claim["source_repository"].casefold()
     if (not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9_.-]+", repository) or
             not re.fullmatch(r"[1-9][0-9]*", target["repository_id"]) or
             not re.fullmatch(r"[1-9][0-9]*", target["owner_id"]) or
             claim["repository_id"] != target["source_repository_id"] or
             claim["source_repository"] != target["source_repository"] or
-            repository.casefold() == claim["source_repository"].casefold()):
+            (same_repository and (target.get("allow_source_repository") is not True or
+                                  target["repository_id"] != claim["repository_id"]))):
         raise RuntimeError("No dedicated deployment repository is approved for this application")
     app = Installation(**settings["enrollment_app"])
     token = app.token(target["repository_id"], {"administration": "write"})
@@ -216,30 +218,33 @@ def reconcile(claim, settings):
     query(f"/1.0/networks/{project['network']}", {"project": "default"})
     query(f"/1.0/projects/{RUNNER_PROJECT}")
     ensure_project(project)
-    ensure_vm(name, settings, claim["repository_id"])
-    push(name, HERE / "prepare-child.sh", "/root/prepare-child.sh", "0700")
-    push(name, Path(settings["lxd_server_certificate"]), "/root/microcloud-lxd-server.crt", "0600")
-    guest(name, "/root/prepare-child.sh", "prepare", timeout=420)
-    grant_project_trust(name, name, project["name"])
-    guest(name, "/root/prepare-child.sh", "probe", settings["lxd_address"], project["name"],
+    # Give the new registration a separate guest and key during cutover.
+    direct_repository = (not group and registration_target == claim["source_repository"])
+    guest_name = f"{name}-app" if direct_repository else name
+    ensure_vm(guest_name, settings, claim["repository_id"])
+    push(guest_name, HERE / "prepare-child.sh", "/root/prepare-child.sh", "0700")
+    push(guest_name, Path(settings["lxd_server_certificate"]), "/root/microcloud-lxd-server.crt", "0600")
+    guest(guest_name, "/root/prepare-child.sh", "prepare", timeout=420)
+    grant_project_trust(guest_name, guest_name, project["name"])
+    guest(guest_name, "/root/prepare-child.sh", "probe", settings["lxd_address"], project["name"],
           settings.get("lxd_probe_ip", ""), timeout=45)
 
     def matching_runner():
-        records = api_request(runners_path + "?per_page=2", token)
+        records = api_request(runners_path + (f"?per_page=2&name={name}" if direct_repository else "?per_page=2"), token)
         matches = [runner for runner in records["runners"] if runner["name"] == name]
-        if len(matches) > 1 or records["total_count"] > 1:
-            raise RuntimeError("Found unexpected runners in the dedicated group")
+        if len(matches) > 1 or (not direct_repository and records["total_count"] > 1):
+            raise RuntimeError("Found unexpected runners in the approved registration target")
         return matches[0] if matches else None
 
     existing = matching_runner()
-    enrolled = guest(name, "/root/prepare-child.sh", "registered").strip() == b"yes"
+    enrolled = guest(guest_name, "/root/prepare-child.sh", "registered").strip() == b"yes"
     if enrolled != bool(existing):
         raise RuntimeError("Local and GitHub registrations disagree; review stale runner state")
     if not enrolled:
         registration = api_request(endpoint + "/runners/registration-token", token, {})["token"]
-        guest(name, "/root/prepare-child.sh", "register", registration_target, group, name,
+        guest(guest_name, "/root/prepare-child.sh", "register", registration_target, group, name,
               data=(registration + "\n").encode(), timeout=120)
-    guest(name, "/root/prepare-child.sh", "start")
+    guest(guest_name, "/root/prepare-child.sh", "start")
     wait_for(lambda: (runner := matching_runner()) and runner["status"] == "online" and
              {label["name"].lower() for label in runner["labels"]} >=
              {"self-hosted", "linux", "x64", name}, "GitHub child runner did not become online")

@@ -131,39 +131,28 @@ certificate mismatches explicitly before retrying.
 
 ## GasPeep staging under a personal GitHub account
 
-The staging child runner registers with the dedicated private
-`arslan-qamar/gaspeep-staging-deploy` repository. Use
-`runner-settings.gaspeep-staging.example.json` for the approved mapping.
-Maintain write access to that repository separately from the application
-repository. Other application repositories cannot claim this runner.
+The dedicated child runner registers directly with the private
+`arslan-qamar/gaspeep` repository. The platform settings explicitly approve
+the source repository and its immutable GitHub repository and owner IDs.
+Keep GasPeep workflow authors trusted with staging infrastructure access.
+GitHub repository runner labels route jobs and do not restrict which workflows
+in the repository can request the runner.
 
-Register and verify a separate GitHub App with the `deployment-runner` role.
-Install it with **Only select repositories** and select
-`arslan-qamar/gaspeep-staging-deploy`. Its Administration write permission
-allows the management runner to mint a short-lived child registration token.
-Doppler can hold its verified credentials in `mc-creds/stg` under
-`MICROCLOUD_DEPLOYMENT_RUNNER_*`. Install the key into the protected management
-runner settings and supply the App and installation IDs before activation.
+Use `runner-settings.gaspeep-staging.example.json` for the approved mapping.
+Install the separate `deployment-runner` GitHub App on GasPeep using **Only
+select repositories**. The management runner uses the App's Administration
+write permission on the selected repository to mint a short-lived registration
+token. Store the App inputs in `mc-creds/stg` under
+`MICROCLOUD_DEPLOYMENT_RUNNER_*` and install the reviewed settings on the
+management VM. The new route creates a separate `microcloud-gaspeep-staging-app`
+guest and LXD client identity during migration.
 
-The private repository workflow is sourced from
-`private-deployment/staging-plan.yml`. It lets a deployment maintainer request
-a plan or apply for a reviewed, current GasPeep `main` commit. The manual
-`operation` input defaults to `plan`; `apply` runs the same guarded plan first
-and is gated by the repository's `microcloud-staging` environment. A hosted job needs the
-Source Read App ID as `MICROCLOUD_SOURCE_READ_APP_ID` and the PEM as
-`MICROCLOUD_SOURCE_READ_PRIVATE_KEY` in that private repository. The hosted job
-uses a repository-scoped read token and transfers only the verified compute
-bundle to the child. Configure the staging state and LXD inputs in the
-deployment repository's `microcloud-staging` environment. Set
-`MICROCLOUD_INITIALIZE_UPLOADS=true` for the first apply so the retained block
-volume receives a filesystem; keep it stable afterwards because the value is
-part of the bootstrap trigger. The child never receives the Source Read App
-key. Automatic deployment dispatch remains gated; apply is a manual workflow
-input.
-
-Set `MICROCLOUD_STAGING_RUNNER_ROUTE=private-repository` in GasPeep before
-enabling its bootstrap request. Its workflow then requests the runner without
-trying to run Terraform in the application repository.
+Require the staging workflow to run from `main`, restrict the GitHub
+`staging` environment to that branch, and keep pull request jobs on
+GitHub-hosted runners. Set `MICROCLOUD_BOOTSTRAP_ENABLED=true` as a GasPeep
+repository variable. After the new runner is online and a release passes its
+smoke checks, archive the old private deployment repository, stop its runner
+VM and revoke the old LXD client certificate.
 
 ### Prepare the runner networks on an existing host
 
@@ -218,25 +207,33 @@ pass. It reuses matching existing credentials and refuses a conflicting trust
 entry. App keys, private client keys, and rendered runtime settings remain
 outside the repository.
 
-### Deploy the GasPeep staging backend
+### Release GasPeep staging
 
-After initial cluster setup, sync only the staging deployment inputs from
-`gaspeep/stg` and the namespace-scoped K3s kubeconfig to the private deployment
-repository's `microcloud-staging` environment:
+GasPeep's existing Doppler integration syncs `gaspeep/stg` to the GitHub
+`staging` environment. Keep the staging R2 key, LXD endpoint and fingerprint,
+member, and uploads initialization setting there as variables. Keep the
+connector token in the masked `STAGING_TUNNEL_TOKEN` value alongside the
+existing ACME, Pages, database, registry and state credentials. Keep the
+uploads initialization setting stable after the first apply.
 
-```sh
-python3 host/microcloud-bootstrap/private-deployment/sync-staging-inputs.py --k3s-ip 172.28.241.252
-```
+Run GasPeep's `release-build.yml` manually on `main`, then dispatch
+`staging-microcloud.yml` on the same commit with operation `release` and
+the successful build run ID. The workflow verifies the build and requests the
+dedicated runner from the broker. Terraform prepares K3s, cert-manager, the
+namespace and the retained uploads claim. The runner mints a short-lived
+staging kubeconfig, deploys the verified backend and reconciles the edge.
+The hosted publish job checks the public API and publishes the corresponding
+frontend artifact before running public smoke checks.
 
-Use the current node IP after a VM replacement. Run the GasPeep
-`release-build.yml` workflow manually on `main` to publish a multi-architecture
-candidate image without starting OCI staging. When the build succeeds, run
-`staging-plan.yml` in the private deployment repository with operation
-`deploy`, the same GasPeep commit SHA, and the successful build run ID.
-The workflow validates build provenance, reads the digest artifact, and sends
-the verified chart bundle to the dedicated runner. It checks the existing
-uploads claim, installs the chart in `gaspeep`, and waits for the API and both
-workers. Preserve the namespace and static storage objects across Helm upgrades.
+Use `deploy` for an already prepared cluster or `plan` for a read-only
+Terraform review. If a wiped host lost the uploads disk, restore the uploads
+before releasing.
+
+A K3s rebuild reattaches the connector to the existing Cloudflare tunnel. If
+the Cloudflare tunnel itself is deleted, restore the tunnel, its TLS-verified
+Traefik origin and canonical DNS through the existing Cloudflare Terraform
+owner. Update `STAGING_TUNNEL_TOKEN` in Doppler with the recreated tunnel's
+token, then run `deploy`.
 
 Staging PostgreSQL traffic uses TCP 5432 from the K3s node. The physical host
 inventory sets `management_workload_postgres_source` to that node's IPv4

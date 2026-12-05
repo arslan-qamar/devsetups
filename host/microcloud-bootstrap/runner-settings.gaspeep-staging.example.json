@@ -5,8 +5,9 @@
     "key_path": "/etc/microcloud-runner-bootstrap/enrollment-app.pem"
   },
   "deployment_repository": {
-    "repository": "arslan-qamar/gaspeep-staging-deploy",
-    "repository_id": "1484610457",
+    "repository": "arslan-qamar/gaspeep",
+    "repository_id": "1150462102",
+    "allow_source_repository": true,
     "owner_id": "1772908",
     "source_repository": "arslan-qamar/gaspeep",
     "source_repository_id": "1150462102"

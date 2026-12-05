@@ -111,8 +111,8 @@ an alternative kernel's storage and hardware compatibility has been checked.
 4. Confirm the API through the runner identity and prove that other projects,
    trust escalation, raw VM configuration, host paths, and unmanaged NICs fail.
    Test Wi-Fi loss, return traffic, DNS, and service restart behavior.
-5. Configure the private `gaspeep-staging-deploy` repository's
-   `microcloud-staging` environment for `https://192.168.1.254:8443`, member
+5. Configure the GasPeep repository's
+   `staging` environment via Doppler for `https://192.168.1.254:8443`, member
    `arslan-main`, and the fingerprint above. Set `MICROCLOUD_STATE_KEY` to
    `gaspeep/staging-microcloud-host/terraform.tfstate`; preserve the old lab state.
 6. Run the deployment repository's plan and apply workflows from the current

@@ -53,6 +53,35 @@ class ChildRunnerTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "private standalone repository"):
                 child.github_access(claim, settings)
 
+    def test_source_repository_requires_explicit_private_enrollment_policy(self):
+        claim = {"repository_id": "42", "source_repository": "owner/app"}
+        target = {
+            "repository": "owner/app", "repository_id": "42", "owner_id": "10",
+            "source_repository": "owner/app", "source_repository_id": "42",
+        }
+        app = {"app_id": "11", "installation_id": 12, "key_path": "/unused.pem"}
+        with patch.object(child.Installation, "token") as token:
+            for approval in ({}, {"allow_source_repository": "true"},
+                             {"allow_source_repository": True, "repository_id": "43"}):
+                with self.subTest(approval=approval), self.assertRaises(RuntimeError):
+                    child.github_access(claim, {"deployment_repository": target | approval,
+                                               "enrollment_app": app})
+            token.assert_not_called()
+        settings = {"deployment_repository": target | {"allow_source_repository": True},
+                    "enrollment_app": app}
+        metadata = {"id": 42, "owner": {"id": 10}, "full_name": "owner/app",
+                    "visibility": "private", "fork": False, "archived": False}
+        with patch.object(child.Installation, "token", return_value="fixture") as token, \
+                patch.object(child, "api_request", return_value=metadata):
+            self.assertEqual(child.github_access(claim, settings)[3:], ("owner/app", ""))
+            token.assert_called_once_with("42", {"administration": "write"})
+        for mismatch in ({"visibility": "public"}, {"owner": {"id": 11}}, {"fork": True}, {"archived": True}):
+            with self.subTest(mismatch=mismatch), \
+                    patch.object(child.Installation, "token", return_value="fixture"), \
+                    patch.object(child, "api_request", return_value=metadata | mismatch), \
+                    self.assertRaisesRegex(RuntimeError, "private standalone repository"):
+                child.github_access(claim, settings)
+
     def test_personal_repo_cannot_allocate_resources_without_org_group(self):
         import base64
         policy = json.loads((ROOT / "project-policy.example.json").read_text())
