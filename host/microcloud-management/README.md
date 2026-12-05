@@ -33,13 +33,17 @@ certificate was exported and registered, restricted to `gaspeep-staging`.
 The server fingerprint read directly from the physical host's cluster certificate:
 
 ```text
-813c1a11da21f5b3e84b21d21001117b57733498b75593f988ae045e3791839c
+24a935426bdeb7e5a37d20b72bae143c6c5b2224b8de9e1074543b56561bdfa5
 ```
 
 Ethernet remains the host's preferred default route. Source routing sends
-management traffic through `wlo1` and gateway `192.168.1.1`, with an unreachable
-fallback route and egress filtering. Direct guest HTTPS worked after restoring
-Ethernet preference. Wi-Fi loss/recovery and reboot acceptance remain outstanding.
+management traffic through `wlo1` and gateway `192.168.1.1`, and the runner and
+workload subnets each carry their own policy table (`242` and `241`) with an
+unreachable fallback and egress filtering. Without table `241` the workload
+subnet fell through to the main table, left through the Ethernet uplink, and was
+dropped by the isolation `oifname` rule; the 2026-12-06 first boot exposed this.
+Direct guest HTTPS worked after restoring Ethernet preference. Wi-Fi
+loss/recovery and reboot acceptance remain outstanding.
 
 ## Recovery required before further deployment
 
@@ -107,13 +111,16 @@ an alternative kernel's storage and hardware compatibility has been checked.
 4. Confirm the API through the runner identity and prove that other projects,
    trust escalation, raw VM configuration, host paths, and unmanaged NICs fail.
    Test Wi-Fi loss, return traffic, DNS, and service restart behavior.
-5. Update the GasPeep `microcloud-staging` GitHub environment from the old lab
-   endpoint to `https://192.168.0.13:8443`, member `main-host`, and the fingerprint
-   above. Set `MICROCLOUD_STATE_KEY` to
+5. Configure the private `gaspeep-staging-deploy` repository's
+   `microcloud-staging` environment for `https://192.168.1.254:8443`, member
+   `arslan-main`, and the fingerprint above. Set `MICROCLOUD_STATE_KEY` to
    `gaspeep/staging-microcloud-host/terraform.tfstate`; preserve the old lab state.
-6. Validate/apply GasPeep compute, then test resize and retained-volume recovery.
-   No GasPeep workload VM has been created on this physical host yet.
-   Its new workflow remains uncommitted/unpublished in the GasPeep VM checkout.
+6. Run the deployment repository's plan and apply workflows from the current
+   GasPeep main SHA. The first apply replaced the tainted K3s VM, K3s reached
+   `Ready`, and `/srv/gaspeep/uploads` stayed on the retained 10 GiB volume. The
+   child identity is restricted to `gaspeep-staging`: `default` and `ci-runners`
+   return 403 and low-level VM configuration is blocked. Resize and
+   retained-volume recovery tests remain.
 
 The one-time [physical setup playbook](../setup-physical-microcloud.yml) was
 already applied successfully. Its initialization stage expects a blank approved

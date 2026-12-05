@@ -9,3 +9,4 @@ management_workload_bridge: "mc-workloads"
 management_workload_gateway: "172.28.241.1"
 management_workload_egress_interface: "wlo1"
 management_cluster_peer_addresses: []
+management_ci_runner_network: true

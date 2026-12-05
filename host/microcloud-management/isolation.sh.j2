@@ -104,6 +104,23 @@ fi
 sysctl -w net.ipv4.ip_forward=1
 sysctl -w net.ipv4.conf.{{ management_bridge }}.rp_filter=2
 sysctl -w net.ipv4.conf.{{ management_egress_interface }}.rp_filter=2
+# Bind workload egress to the same uplink as the runner network. Without this
+# policy route the workload subnet falls through to the main table, takes the
+# management uplink, and is dropped by the nftables oifname rule.
+ip route replace unreachable default table 241 metric 32767
+ip rule show | grep -q 'from {{ management_workload_cidr }} lookup 241' || ip rule add priority 10241 from {{ management_workload_cidr }} lookup 241
+if ip link show {{ management_workload_bridge }} >/dev/null 2>&1; then
+  ip route replace {{ management_workload_cidr }} dev {{ management_workload_bridge }} table 241
+fi
+if ip link show {{ management_bridge }} >/dev/null 2>&1; then
+  ip route replace 172.28.240.0/24 dev {{ management_bridge }} table 241
+fi
+if ip -4 route show default dev {{ management_workload_egress_interface }} | grep -q '^default via '; then
+  workload_gateway=$(ip -4 route show default dev {{ management_workload_egress_interface }} | awk '/^default via / {print $3; exit}')
+  ip route replace default via "$workload_gateway" dev {{ management_workload_egress_interface }} table 241 metric 100
+else
+  ip route del default table 241 metric 100 2>/dev/null || true
+fi
 {% if management_ci_runner_network | default(false) | bool %}
 # Bind runner egress to the same uplink as the workload network.
 ip route replace unreachable default table 242 metric 32767

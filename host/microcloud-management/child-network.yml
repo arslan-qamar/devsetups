@@ -147,6 +147,15 @@
         name: microcloud-management-network
         state: restarted
 
+    - name: Verify workload traffic uses the approved egress uplink
+      ansible.builtin.command:
+        argv: [ip, -4, route, get, 1.1.1.1, from, "{{ management_workload_gateway }}"]
+      register: workload_egress_route
+      changed_when: false
+      failed_when: >-
+        workload_egress_route.rc != 0 or
+        ('dev ' ~ management_workload_egress_interface) not in workload_egress_route.stdout
+
     - name: Refresh runner routing when its separate uplink changes
       ansible.builtin.copy:
         dest: /etc/NetworkManager/dispatcher.d/90-microcloud-ci-runner-egress
