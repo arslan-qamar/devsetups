@@ -4,6 +4,13 @@
     docker_login_user: "{{ ansible_env.SUDO_USER | default(ansible_user_id, true) | default(ansible_env.USER, true) }}"
   when: state == "present"
 
+- name: Remove the legacy Docker repository entry
+  apt_repository:
+    repo: deb [arch=amd64] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable
+    state: absent
+    update_cache: false
+  become: yes
+
 - name: Update apt package index
   apt:
     update_cache: yes
@@ -20,16 +27,34 @@
   when: state == "present"
   become: yes
 
-- name: "Add Docker's official GPG key"
-  apt_key:
-    url: https://download.docker.com/linux/ubuntu/gpg
+- name: Ensure the APT keyring directory exists
+  file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: '0755'
   when: state == "present"
   become: yes
 
-- name: "{{ 'Remove' if state == 'absent' else 'Setup' }} up the Docker repository"
+- name: Download Docker's official signing key
+  get_url:
+    url: https://download.docker.com/linux/ubuntu/gpg
+    dest: /etc/apt/keyrings/docker.asc
+    mode: '0644'
+  when: state == "present"
+  become: yes
+
+- name: "{{ 'Remove' if state == 'absent' else 'Configure' }} the Docker repository"
   apt_repository:
-    repo: deb [arch=amd64] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable
+    repo: deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable
     state: "{{ state }}"
+    update_cache: false
+  become: yes
+
+- name: Remove the Docker signing key
+  file:
+    path: /etc/apt/keyrings/docker.asc
+    state: absent
+  when: state == "absent"
   become: yes
 
 - name: Update apt package index after adding Docker repo

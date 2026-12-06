@@ -70,10 +70,15 @@ the disk is unmounted and has no partitions; preflight performs those checks.
 
 ## General workstation setup
 
-To setup host run the following command:
+Run the bootstrap from a terminal as the account you want to configure. It installs Git and Ansible, then applies the selected roles. Tasks that need root request it through Ansible's `become` setting.
+
 ```shell
-wget --header="Cache-Control: no-cache" -qO- "https://raw.githubusercontent.com/arslan-qamar/devsetups/refs/heads/main/bootstrap.sh?ts=$(date +%s)" | ANSIBLE_BECOME_ASK_PASS=true bash -s "main.yml" "localhost," "local" "install" "deps,zsh,dotnet,doppler,githubcli,packer,python,vagrant,vscode,zsh,docker,rider," "true"
+wget -O devsetups-bootstrap.sh https://raw.githubusercontent.com/arslan-qamar/devsetups/refs/heads/main/bootstrap.sh &&
+  ANSIBLE_BECOME_ASK_PASS=true bash ./devsetups-bootstrap.sh main.yml localhost, local install \
+    deps,zsh,dotnet,doppler,githubcli,packer,python,vagrant,vscode,docker,rider true
 ```
+
+If Ansible times out and stderr shows `[sudo: [sudo via ansible, key=...] password:] Password:`, see [Ubuntu bug 2122414](https://bugs.launchpad.net/bugs/2122414). Update `ansible-core` if your Ubuntu release provides a fixed package. As a workaround on affected Ubuntu systems, install the classic sudo package with `sudo apt install sudo` if `/usr/bin/sudo.ws` is missing. Then add `ANSIBLE_BECOME_EXE=/usr/bin/sudo.ws` before `ANSIBLE_BECOME_ASK_PASS=true` in the bootstrap command. This scopes the sudo executable override to Ansible for that run.
 
 When `HOST=true`, the bootstrap flow asks on the controlling terminal whether it should run [provision_setup_git_ssh_doppler_gpg_access.sh](provision_setup_git_ssh_doppler_gpg_access.sh) after the Ansible roles finish.
 
