@@ -60,7 +60,7 @@ TAGS="${5:-}"
 # Whether to run host-level Git/SSH/Doppler/GPG setup (optional, default: false)
 HOST="${6:-false}"
 
-ANSIBLE_BECOME_ASK_PASS=true ANSIBLE_SUDO_EXE=/usr/bin/sudo.ws ansible-playbook -vvv "$PLAYBOOK_FILE" -i "$INVENTORY" --connection="$CONNECTION" --extra-vars "state=$STATE" ${TAGS:+-t="$TAGS"} 
+ansible-playbook -vvv "$PLAYBOOK_FILE" -i "$INVENTORY" --connection="$CONNECTION" --extra-vars "state=$STATE" ${TAGS:+-t="$TAGS"} 
 
 # Run optional host-level credential setup or cleanup after the playbook.
 if [ "$HOST" = "true" ] && [ "$STATE" = "present" ] && [ -f "./host/provision_setup_git_ssh_doppler_gpg_access.sh" ]; then
