@@ -62,7 +62,7 @@ HOST="${6:-false}"
 
 BECOME_ARGS=()
 
-if ! sudo -n true 2>/dev/null; then
+if ! sudo -k -n true 2>/dev/null; then
     BECOME_ARGS+=(--ask-become-pass)
 fi
 
