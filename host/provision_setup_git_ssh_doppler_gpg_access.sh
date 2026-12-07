@@ -25,6 +25,18 @@ else
   doppler login -y
 fi
 
+# Login to Cloudflare CLI when installed
+if command -v cf >/dev/null 2>&1; then
+  echo "Logging into Cloudflare CLI..."
+  if cf auth whoami 2>/dev/null | jq -e '.authenticated == true' >/dev/null; then
+    echo "Already authenticated with Cloudflare CLI, skipping login."
+  else
+    cf auth login
+  fi
+else
+  echo "Cloudflare CLI is not installed, skipping login."
+fi
+
 echo "Setting up Git SSH access for $EMAIL on machine: $MACHINE_NAME"
 
 # Generate SSH key pair if it doesn't already exist

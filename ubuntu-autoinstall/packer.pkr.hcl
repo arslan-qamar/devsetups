@@ -53,7 +53,7 @@ source "qemu" "ubuntu" {
   communicator = "ssh"
   ssh_username = "ubuntu"
   ssh_private_key_file = "./vagrant_custom_key"
-  ssh_timeout  = "20m"
+  ssh_timeout  = "60m"
 
   cpus           = var.cpus
   memory         = var.memory

@@ -1,6 +1,6 @@
 ---
 microcloud_projects:
-  - name: gaspeep-staging
+  - name: test-project
     pool: local
     network: lxdfan0
     root_size: 20GiB

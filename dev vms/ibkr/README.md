@@ -25,6 +25,8 @@ The main VM and both replicas use the same IBKR profile. Vagrant uploads the loc
 
 Load a GitHub-authorized key into the host SSH agent before provisioning. The guest uses the forwarded agent to clone `interactivebrokers2`. Git signing uses `GIT_NAME`, `GIT_EMAIL`, and `DOPPLER_SERVICE_TOKEN_GIT`. The project's `setup.sh` receives the IBKR paper, live, test, and service-account Doppler tokens configured by the profile.
 
+The project bootstrap uses a GitHub App for Argo CD repository access. Install the App on `interactivebrokers2` with read-only Contents access and add `ARGOCD_GITHUB_APP_ID`, `ARGOCD_GITHUB_APP_INSTALLATION_ID`, and `ARGOCD_GITHUB_APP_PRIVATE_KEY` to Doppler's `ibkr-trading-bot/live` config. The guest checkout and Argo CD authenticate independently.
+
 ### Rerun IBKR project steps
 
 From the running VM’s directory (`ibkr`, `ibkr/replica`, or `ibkr/replica2`), rerun the checked-out project’s `setup.sh` and its validation together:

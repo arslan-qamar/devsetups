@@ -114,7 +114,7 @@ source "qemu" "ubuntu" {
   communicator = "ssh" # How Packer talks to the VM after boot
   ssh_username = "ubuntu" # Default user on the installed OS
   ssh_private_key_file = "./vagrant_custom_key" # SSH key to use
-  ssh_timeout  = "20m" # How long to wait for SSH connection
+  ssh_timeout  = "60m" # How long to wait for SSH connection
 
   cpus       = var.cpus # Get CPU count from variable
   memory     = var.memory # Get memory from variable

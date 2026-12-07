@@ -1,12 +1,12 @@
 ---
 - name: Resolve login user for Docker access
   set_fact:
-    docker_login_user: "{{ ansible_env.SUDO_USER | default(ansible_user_id, true) | default(ansible_env.USER, true) }}"
+    docker_login_user: "{{ ansible_facts['env'].SUDO_USER | default(ansible_facts['user_id'], true) | default(ansible_facts['env'].USER, true) }}"
   when: state == "present"
 
 - name: Remove the legacy Docker repository entry
   apt_repository:
-    repo: deb [arch=amd64] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable
+    repo: deb [arch=amd64] https://download.docker.com/linux/ubuntu {{ ansible_facts['distribution_release'] }} stable
     state: absent
     update_cache: false
   become: yes
@@ -45,7 +45,7 @@
 
 - name: "{{ 'Remove' if state == 'absent' else 'Configure' }} the Docker repository"
   apt_repository:
-    repo: deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable
+    repo: deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu {{ ansible_facts['distribution_release'] }} stable
     state: "{{ state }}"
     update_cache: false
   become: yes
@@ -99,9 +99,17 @@
   when: state == "present"
 
 - name: Verify Docker is usable by login user without sudo
-  command: sg docker -c "docker ps"
+  # Start a new process with the login user's current supplementary groups.
+  command:
+    argv:
+      - runuser
+      - -u
+      - "{{ docker_login_user }}"
+      - --
+      - docker
+      - ps
   become: yes
-  become_user: "{{ docker_login_user }}"
+  become_user: root
   changed_when: false
   when: state == "present"
 

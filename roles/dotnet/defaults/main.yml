@@ -1,3 +1,2 @@
 dotnet_sdk_versions:
-  - "8.0"
   - "10.0"

@@ -45,6 +45,12 @@
   become_user: "{{ ansible_env.USER }}"
   command:
     cmd: "code --install-extension {{ item }} --no-sandbox --user-data-dir /home/{{ ansible_env.USER }}/.config/Code"
+  register: vscode_extension_install
+  retries: 3
+  delay: 5
+  until: >-
+    vscode_extension_install is succeeded or
+    'Server returned 503' not in (vscode_extension_install.stderr | default(''))
   loop:
     - github.copilot-chat
     - ms-python.python
