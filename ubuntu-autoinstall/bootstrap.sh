@@ -4,7 +4,40 @@ set -euo pipefail
 
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/.." && pwd)
+invocation_dir=$PWD
 cd "$SCRIPT_DIR"
+
+ubuntu_release=26.04.1
+iso_filename="ubuntu-${ubuntu_release}-desktop-amd64.iso"
+iso_download_url="https://releases.ubuntu.com/${ubuntu_release}/${iso_filename}"
+iso_sha256=601e30fbf5d97759367c632e2c33630665039b7e2158fd068403da3ccf1bda1f
+iso_input=""
+
+case "$#:${1:-}" in
+  0:) ;;
+  2:--iso)
+    iso_input=$2
+    if [[ -z "$iso_input" ]]; then
+      echo "--iso requires a nonempty path." >&2
+      exit 2
+    fi
+    ;;
+  1:--download) ;;
+  1:--help|1:-h)
+    echo "Usage: $0 [--iso PATH | --download]"
+    echo "Build the Ubuntu ${ubuntu_release} Desktop AMD64 Vagrant box."
+    echo "With no arguments, enter an ISO path or press Enter for the download option."
+    exit 0
+    ;;
+  *)
+    echo "Usage: $0 [--iso PATH | --download]" >&2
+    exit 2
+    ;;
+esac
+
+if [[ $# -eq 0 ]]; then
+  read -r -p "Enter a local Ubuntu ${ubuntu_release} Desktop ISO path (Enter for download): " iso_input
+fi
 
 require_command() {
   local command_name=$1
@@ -53,35 +86,27 @@ prompt_yes_no() {
   done
 }
 
-find_latest_matching_file() {
-  local search_dir=$1
-  shift
-
-  local latest_path=""
-  local latest_mtime=""
-  local candidate
-  local candidate_mtime
-  local pattern
-
-  [[ -d "$search_dir" ]] || return 1
-
-  shopt -s nullglob
-  for pattern in "$@"; do
-    for candidate in "$search_dir"/$pattern; do
-      [[ -f "$candidate" ]] || continue
-
-      candidate_mtime=$(stat -c %Y "$candidate")
-      if [[ -z "$latest_path" || "$candidate_mtime" -gt "$latest_mtime" ]]; then
-        latest_path="$candidate"
-        latest_mtime="$candidate_mtime"
-      fi
-    done
-  done
-  shopt -u nullglob
-
-  [[ -n "$latest_path" ]] || return 1
-  printf '%s\n' "$latest_path"
+verify_iso() {
+  local path=$1
+  local checksum
+  checksum=$(sha256sum < "$path") || return 1
+  if [[ ${checksum%% *} != "$iso_sha256" ]]; then
+    echo "SHA256 mismatch for $path. Expected the Ubuntu ${ubuntu_release} Desktop AMD64 ISO." >&2
+    return 1
+  fi
 }
+
+download_iso() (
+  local destination=$1
+  local partial
+  require_command curl
+  run_as_vagrant_user mkdir -p -- "$(dirname -- "$destination")"
+  partial=$(run_as_vagrant_user mktemp -- "${destination}.part.XXXXXXXX")
+  trap 'run_as_vagrant_user rm -f -- "$partial"' EXIT
+  run_as_vagrant_user curl --fail --location --retry 3 --output "$partial" "$iso_download_url"
+  verify_iso "$partial"
+  run_as_vagrant_user mv -fT -- "$partial" "$destination"
+)
 
 bootstrap_host_dependencies_needed() {
   local command_name
@@ -191,6 +216,33 @@ check_kvm_access
 check_libvirt_service
 check_vagrant_libvirt_plugin
 
+vagrant_user_home=$(get_user_home "$VAGRANT_USER")
+cached_iso="$vagrant_user_home/Downloads/$iso_filename"
+
+if [[ -n "$iso_input" ]]; then
+  if [[ "$iso_input" == file://* ]]; then
+    iso_input=${iso_input#file://}
+    iso_input=${iso_input//%20/ }
+  fi
+  if [[ "$iso_input" != /* ]]; then
+    iso_input="$invocation_dir/$iso_input"
+  fi
+  require_file "$iso_input"
+  verify_iso "$iso_input"
+  iso_local_path=$iso_input
+else
+  iso_local_path=$cached_iso
+  if [[ -f "$cached_iso" ]] && verify_iso "$cached_iso"; then
+    echo "[+] Using verified ISO at $cached_iso"
+  else
+    if [[ ${1:-} != --download ]] && ! prompt_yes_no "Download $iso_filename to $cached_iso?" true; then
+      exit 1
+    fi
+    download_iso "$cached_iso"
+    echo "[+] Downloaded and verified $cached_iso"
+  fi
+fi
+
 # Step 1: Ask for a password and confirm it
 while true; do
   read -sp "Enter the password for VM: " ubuntu_password
@@ -209,7 +261,7 @@ done
 read -p "Enter the box name (e.g., ubuntu-dev): " box_name
 box_name=${box_name:-ubuntu-dev} # Default to ubuntu-dev if empty
 
-default_box_version="0.0.$(date +%s)"
+default_box_version="$ubuntu_release"
 read -p "Enter the box version (default: ${default_box_version}): " box_version
 box_version=${box_version:-$default_box_version}
 
@@ -222,48 +274,6 @@ memory=${memory:-16384}
 
 read -p "Enter disk size in MB (default: 150240 for 150GB): " disk_size
 disk_size=${disk_size:-150240}
-
-vagrant_user_home=$(get_user_home "$VAGRANT_USER")
-default_iso_path="${vagrant_user_home}/Downloads/ubuntu-24.04-desktop-amd64.iso"
-
-if latest_download_iso=$(find_latest_matching_file \
-  "${vagrant_user_home}/Downloads" \
-  'ubuntu-*-desktop-amd64.iso' \
-  'ubuntu-*.iso'); then
-  default_iso_path="$latest_download_iso"
-elif [[ -f "/media/${VAGRANT_USER}/Ubuntu_Data/ISO/ubuntu-24.04.4-desktop-amd64.iso" ]]; then
-  default_iso_path="/media/${VAGRANT_USER}/Ubuntu_Data/ISO/ubuntu-24.04.4-desktop-amd64.iso"
-fi
-
-read -r -p "Enter Ubuntu ISO path or file:// URL (default: ${default_iso_path}): " iso_input
-iso_input=${iso_input:-$default_iso_path}
-
-if [[ "$iso_input" == file://* ]]; then
-  iso_url="$iso_input"
-  iso_local_path="${iso_input#file://}"
-  iso_local_path="${iso_local_path//%20/ }"
-else
-  iso_local_path="$iso_input"
-  iso_url="file://${iso_input}"
-fi
-
-if [[ ! -f "$iso_local_path" ]]; then
-  echo "Ubuntu ISO not found at: $iso_local_path" >&2
-  echo "Provide a valid local ISO file path, for example: ${vagrant_user_home}/Downloads/ubuntu-24.04.2-desktop-amd64.iso" >&2
-  exit 1
-fi
-
-iso_checksum="none"
-if prompt_yes_no "Verify the ISO checksum before build?" false; then
-  read -r -p "Enter expected ISO SHA256 checksum: " iso_checksum_input
-
-  if [[ -z "$iso_checksum_input" ]]; then
-    echo "ISO checksum is required when verification is enabled." >&2
-    exit 1
-  fi
-
-  iso_checksum="sha256:${iso_checksum_input#sha256:}"
-fi
 
 hashed_password=$(echo "$ubuntu_password" | mkpasswd --method=SHA-512 --stdin)
 
@@ -288,8 +298,8 @@ packer init packer.pkr.hcl
 # Step 5: Run Packer
 echo "[+] Building ${box_name}.box with Packer..."
 packer build \
-  -var "iso_url=$iso_url" \
-  -var "iso_checksum=$iso_checksum" \
+  -var "iso_url=file://${iso_local_path// /%20}" \
+  -var "iso_checksum=sha256:$iso_sha256" \
   -var "box_name=$box_name" \
   -var "cpus=$cpus" \
   -var "memory=$memory" \
@@ -304,7 +314,7 @@ box_checksum=$(sha256sum "$box_file_path" | awk '{print $1}')
 cat > "$metadata_file_path" <<EOF
 {
   "name": "${box_name}",
-  "description": "Local ${box_name} libvirt box built by Packer",
+  "description": "Ubuntu ${ubuntu_release} Desktop AMD64 libvirt box",
   "versions": [
     {
       "version": "${box_version}",

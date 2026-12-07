@@ -14,12 +14,12 @@ packer {
 
 variable "iso_url" {
   type    = string
-  default = "file:///home/arslan/Downloads/ubuntu-24.04.4-desktop-amd64.iso"
+  default = "https://releases.ubuntu.com/26.04.1/ubuntu-26.04.1-desktop-amd64.iso"
 }
 
 variable "iso_checksum" {
   type    = string
-  default = "sha256:3a4c9877b483ab46d7c3fbe165a0db275e1ae3cfe56a5657e5a47c2f99a99d1e"
+  default = "sha256:601e30fbf5d97759367c632e2c33630665039b7e2158fd068403da3ccf1bda1f"
 }
 
 variable "box_name" {
@@ -48,7 +48,7 @@ source "qemu" "ubuntu" {
   iso_url          = var.iso_url
   iso_checksum     = var.iso_checksum
 
-  shutdown_command = "echo 'packer' | sudo -S shutdown -P now"
+  shutdown_command = "sudo -n shutdown -P now"
 
   communicator = "ssh"
   ssh_username = "ubuntu"

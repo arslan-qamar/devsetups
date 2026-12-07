@@ -72,7 +72,7 @@ The `packer.pkr.hcl` file uses `variable` blocks to define values that might cha
 ```hcl
 variable "iso_url" {
   type    = string
-  default = "file:///media/arslan/Ubuntu Data/ISO/ubuntu-24.04.2-desktop-amd64.iso"
+  default = "https://releases.ubuntu.com/26.04.1/ubuntu-26.04.1-desktop-amd64.iso"
   # This default might point to a local file
 }
 

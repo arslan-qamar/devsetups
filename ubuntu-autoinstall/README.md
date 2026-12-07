@@ -21,26 +21,16 @@ wget --header="Cache-Control: no-cache" -qO- "https://raw.githubusercontent.com/
 
 ## Building the Image
 
-Run the bootstrap script to create the Packer VM image:
+Run `./bootstrap.sh` from this directory to build the Ubuntu 26.04.1 Desktop AMD64 box. The first build prompt accepts a local ISO path. Press Enter to use the download option. You can also select either source on the command line.
 
 ```bash
-./bootstrap.sh
+./bootstrap.sh --iso /run/media/arslan/Ventoy/ubuntu-26.04.1-desktop-amd64.iso
+./bootstrap.sh --download
 ```
 
-This script will:
-1. Prompt you to create a custom password for the 'ubuntu' user
-2. Generate an SSH key pair (vagrant_custom_key) for secure authentication
-3. Let you optionally verify the selected Ubuntu ISO with a SHA256 checksum before the build
-4. Create the `user-data` file with your custom settings
-5. Run Packer to build the VM image with SPICE guest integration for automatic display resize
+The download option reuses a verified ISO in `~/Downloads` or downloads it from Canonical. Bootstrap checks both local and downloaded media against the pinned [Ubuntu 26.04.1 SHA256](https://releases.ubuntu.com/26.04.1/SHA256SUMS). It promotes a download to the cache only after verification.
 
-Once the `ubuntu-dev.box` is built, add it to Vagrant using the generated metadata file instead of the raw box archive:
-
-```bash
-vagrant box add output/ubuntu-dev.json
-```
-
-The metadata file includes a box version and checksum so Vagrant can track updates cleanly without falling back to timestamp-based change detection.
+Bootstrap prompts for the guest password, generates the SSH key and autoinstall seed, and builds and registers the box. The default box name and version are `ubuntu-dev` and `26.04.1`. Ubuntu profiles select the 26.04 box series. The generated `output/ubuntu-dev.json` contains the version and box archive checksum and can be used with `vagrant box add` to register the artifact separately.
 
 ## Default Configuration
 
@@ -54,9 +44,11 @@ The VM is configured with:
 Navigate to the application-specific folders (e.g., `ibkr`) and start the Vagrant environment:
 
 ```bash
-cd ibkr
-vagrant up
+cd "../dev vms/ibkr"
+vagrant up --provider=libvirt
 ```
+
+Ubuntu and Windows profiles enable libvirt VM autostart at host boot. To opt a VM out, run Vagrant with `VAGRANT_VM_AUTOSTART=0`.
 
 To create a VM with a larger primary disk, set `VAGRANT_VM_DISK_SIZE_GB` before `vagrant up`:
 

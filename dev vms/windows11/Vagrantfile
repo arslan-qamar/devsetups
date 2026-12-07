@@ -25,6 +25,7 @@ Vagrant.configure("2") do |config|
 
   config.vm.provider "libvirt" do |libvirt|
     libvirt.default_prefix = "windows11"
+    libvirt.autostart = ENV.fetch("VAGRANT_VM_AUTOSTART", "1") != "0"
     # Supplying NVRAM makes vagrant-libvirt use the OVMF image as pflash.
     # Without it, the provider incorrectly passes the 4 MB image as -bios.
     libvirt.loader = "/usr/share/OVMF/OVMF_CODE_4M.ms.fd"

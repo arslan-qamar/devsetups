@@ -31,14 +31,17 @@ Vagrant.configure('2') do |config|
       echo "Validating IBKR setup..."
 
       # Repo
-      [ -d ~/interactivebrokers2 ] || (echo "ERROR: Repo not cloned!" && exit 1)
+      git -C ~/interactivebrokers2 rev-parse --is-inside-work-tree >/dev/null 2>&1 || (echo "ERROR: Repo not cloned!" && exit 1)
 
       # .envrc and required vars
       [ -f ~/interactivebrokers2/.envrc ] || (echo "ERROR: .envrc missing!" && exit 1)
-      grep -q 'IBKR_DB' ~/interactivebrokers2/.envrc || (echo "ERROR: IBKR_DB not set in .envrc!" && exit 1)
+      grep -Eq '^[[:space:]]*(export[[:space:]]+)?IBKR_DB=' ~/interactivebrokers2/.envrc || (echo "ERROR: IBKR_DB not set in .envrc!" && exit 1)
 
-      # TWS install (check for directory or binary)
-      [ -d ~/tws ] || [ -f ~/tws-latest-standalone-linux-x64.sh ] || (echo "ERROR: TWS not installed!" && exit 1)
+      # TWS installation
+      [ -f ~/tws/tws ] && [ -x ~/tws/tws ] || (echo "ERROR: TWS launcher is missing or is not executable!" && exit 1)
+
+      docker info >/dev/null || (echo "ERROR: Docker is unavailable to the guest user!" && exit 1)
+      timeout 90s microk8s kubectl wait --for=condition=Ready nodes --all --timeout=60s
 
       echo "All IBKR validation checks passed."
     SHELL

@@ -35,7 +35,7 @@ From the running VM’s directory (`ibkr`, `ibkr/replica`, or `ibkr/replica2`), 
 vagrant provision --provision-with setup_project,validate_ibkr_setup
 ```
 
-To check the repository, `.envrc`, and TWS files independently, select `validate_ibkr_setup` alone. The two guest reboots are also individually selectable as `restart_before_project_setup` and `restart_after_project_setup`. For tool installation, checkout, and signing, see the [shared provisioning steps](../../README.md#run-individual-vm-provisioning-steps).
+To check the repository, `.envrc`, TWS launcher, Docker access, and MicroK8s node readiness independently, select `validate_ibkr_setup` alone. The two guest reboots are also individually selectable as `restart_before_project_setup` and `restart_after_project_setup`. For tool installation, checkout, and signing, see the [shared provisioning steps](../../README.md#run-individual-vm-provisioning-steps).
 
 ## How It Works
 1. **Provisioning**: Vagrant creates a virtual machine based on the provided configuration.

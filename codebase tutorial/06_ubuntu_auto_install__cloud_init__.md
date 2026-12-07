@@ -79,7 +79,7 @@ Let's look at the `user-data.tpl` file to see the kind of instructions it provid
 ```yaml
 #cloud-config
 autoinstall:
-  version: 1  
+  version: 1
   identity:
     hostname: ubuntu-vm
     username: ubuntu
@@ -89,15 +89,9 @@ autoinstall:
      allow-pw: no # Do NOT allow password login via SSH
      authorized-keys:
        - {{ ssh_authorized_key }} # Add the generated public key for SSH login
-  users:
-    - name: ubuntu # Create a user named 'ubuntu'
-      sudo: ALL=(ALL) NOPASSWD:ALL # Give this user passwordless sudo
-      groups: sudo # Add the user to the sudo group
-      shell: /bin/bash # Set bash as the default shell
-      ssh_authorized_keys:
-        - {{ ssh_authorized_key }} # Add the SSH key again (good practice)
-  # late-commands:
-      # - echo '...' # Commands to run late in the install process
+  late-commands:
+    - echo 'ubuntu ALL=(ALL) NOPASSWD:ALL' > /target/etc/sudoers.d/ubuntu
+    - chmod 0440 /target/etc/sudoers.d/ubuntu
 ```
 *This simplified snippet from `user-data.tpl` shows key instructions for the Ubuntu installer: setting up the machine identity, configuring SSH access, and creating the main user with sudo privileges and the correct SSH key.*
 
