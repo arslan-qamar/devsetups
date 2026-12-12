@@ -179,7 +179,7 @@ class ConfigurationTests(unittest.TestCase):
             variables.touch()
             key.touch()
             with mock.patch.object(wizard, 'choose', return_value='Use an existing vars file'), \
-                    mock.patch.object(wizard, 'confirm', side_effect=[True, False, True]), \
+                    mock.patch.object(wizard, 'confirm', side_effect=[True, True]), \
                     mock.patch('builtins.input', side_effect=[str(variables), str(key)]), \
                     mock.patch.object(wizard.subprocess, 'run') as run:
                 wizard.offer_management_vm(Path('/tmp/host vars.yml'))

@@ -6,7 +6,7 @@
   tasks:
     - name: Install broker runtime packages
       ansible.builtin.apt:
-        name: [python3-venv, gunicorn]
+        name: [python3-venv, gunicorn, openssl]
         state: present
         update_cache: true
         cache_valid_time: 3600
@@ -29,8 +29,10 @@
         owner: root
         group: root
         mode: '0644'
-      loop: [broker.py, broker_github.py, broker_wsgi.py, project_definition.py, requirements.txt]
-      notify: Restart broker
+      loop: [broker.py, broker_github.py, broker_wsgi.py, project_definition.py, direct_lxd.py, lxd_transport.py, requirements.txt]
+      notify:
+        - Restart broker
+        - Restart LXD gateway
 
     - name: Install pinned Python dependencies
       ansible.builtin.pip:
@@ -40,20 +42,72 @@
         virtualenv_site_packages: true
       notify: Restart broker
 
-    - name: Install broker config and App credentials
+    - name: Check for installed App private keys
+      ansible.builtin.stat:
+        path: "/etc/microcloud-bootstrap/{{ item.name }}"
+        follow: false
+      loop:
+        - {name: source-read-app.pem, secret: MICROCLOUD_SOURCE_READ_PRIVATE_KEY}
+      register: broker_app_keys
+
+    - name: Require installed credentials to be regular files
+      ansible.builtin.assert:
+        that: not item.stat.exists or (item.stat.isreg | default(false) and item.stat.size > 0)
+      loop: "{{ broker_app_keys.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+
+    - name: Install missing App private keys from Doppler
       ansible.builtin.copy:
-        src: "{{ item.source }}"
-        dest: "/etc/microcloud-bootstrap/{{ item.name }}"
+        content: "{{ lookup('ansible.builtin.pipe', 'doppler secrets get ' ~ item.item.secret ~ ' --plain --project mc-creds --config stg') | trim }}\n"
+        dest: "/etc/microcloud-bootstrap/{{ item.item.name }}"
         owner: root
         group: root
         mode: '0600'
-      loop:
-        - {source: "{{ broker_config_source }}", name: config.json}
-        - {source: "{{ broker_dispatch_key_source }}", name: dispatch-app.pem}
-        - {source: "{{ broker_source_read_key_source }}", name: source-read-app.pem}
+        force: false
+        validate: "openssl pkey -in %s -passin pass: -noout"
+      loop: "{{ broker_app_keys.results }}"
+      when: not item.stat.exists
       no_log: true
       diff: false
       notify: Restart broker
+
+    - name: Restrict access to App private keys
+      ansible.builtin.file:
+        path: "/etc/microcloud-bootstrap/{{ item.item.name }}"
+        owner: root
+        group: root
+        mode: '0600'
+      loop: "{{ broker_app_keys.results }}"
+      loop_control:
+        label: "{{ item.item.name }}"
+
+    - name: Install broker config
+      ansible.builtin.copy:
+        src: "{{ broker_config_source }}"
+        dest: /etc/microcloud-bootstrap/config.json
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+      diff: false
+      notify:
+        - Restart broker
+        - Restart LXD gateway
+
+    - name: Install platform-only LXD credentials
+      ansible.builtin.copy:
+        src: "{{ broker_direct_lxd_credentials }}/{{ item }}"
+        dest: "/etc/microcloud-bootstrap/{{ item }}"
+        owner: root
+        group: root
+        mode: '0600'
+      loop: [lxd-admin.crt, lxd-admin.key, lxd-server.crt, lxd-session.key]
+      no_log: true
+      diff: false
+      notify:
+        - Restart broker
+        - Restart LXD gateway
 
     - name: Install broker service
       ansible.builtin.copy:
@@ -73,8 +127,11 @@
           StateDirectoryMode=0700
           WorkingDirectory=/opt/microcloud-bootstrap
           LoadCredential=config.json:/etc/microcloud-bootstrap/config.json
-          LoadCredential=dispatch-app.pem:/etc/microcloud-bootstrap/dispatch-app.pem
           LoadCredential=source-read-app.pem:/etc/microcloud-bootstrap/source-read-app.pem
+          LoadCredential=lxd-admin.crt:/etc/microcloud-bootstrap/lxd-admin.crt
+          LoadCredential=lxd-admin.key:/etc/microcloud-bootstrap/lxd-admin.key
+          LoadCredential=lxd-server.crt:/etc/microcloud-bootstrap/lxd-server.crt
+          LoadCredential=lxd-session.key:/etc/microcloud-bootstrap/lxd-session.key
           Environment=MICROCLOUD_BROKER_CONFIG=%d/config.json
           Environment=PYTHONDONTWRITEBYTECODE=1
           ExecStart=/opt/microcloud-bootstrap/venv/bin/python /usr/bin/gunicorn --bind 127.0.0.1:8080 --threads 4 broker_wsgi:application
@@ -96,6 +153,44 @@
         daemon_reload: true
         state: started
 
+    - name: Install the shared LXD WebSocket gateway
+      block:
+        - name: Install the gateway service
+          ansible.builtin.copy:
+            dest: /etc/systemd/system/microcloud-lxd-gateway.service
+            owner: root
+            group: root
+            mode: '0644'
+            content: |
+              [Unit]
+              Description=Authenticated MicroCloud LXD transport
+              After=network-online.target
+              Wants=network-online.target
+
+              [Service]
+              DynamicUser=true
+              WorkingDirectory=/opt/microcloud-bootstrap
+              LoadCredential=config.json:/etc/microcloud-bootstrap/config.json
+              LoadCredential=lxd-session.key:/etc/microcloud-bootstrap/lxd-session.key
+              ExecStart=/opt/microcloud-bootstrap/venv/bin/python /opt/microcloud-bootstrap/lxd_transport.py serve
+              Environment=PYTHONDONTWRITEBYTECODE=1
+              Restart=on-failure
+              NoNewPrivileges=true
+              ProtectSystem=strict
+              ProtectHome=true
+              PrivateTmp=true
+
+              [Install]
+              WantedBy=multi-user.target
+          notify: Restart LXD gateway
+
+        - name: Enable the gateway service
+          ansible.builtin.systemd_service:
+            name: microcloud-lxd-gateway
+            daemon_reload: true
+            enabled: true
+            state: started
+
     - name: Apply pending broker changes before checking readiness
       ansible.builtin.meta: flush_handlers
 
@@ -103,5 +198,11 @@
     - name: Restart broker
       ansible.builtin.systemd_service:
         name: microcloud-bootstrap
+        daemon_reload: true
+        state: restarted
+
+    - name: Restart LXD gateway
+      ansible.builtin.systemd_service:
+        name: microcloud-lxd-gateway
         daemon_reload: true
         state: restarted

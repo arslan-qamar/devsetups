@@ -4,31 +4,18 @@ import json
 import os
 from pathlib import Path
 
-from broker import Broker, EnrollmentPolicy, GitHubOIDC, Journal, Target, WorkflowPolicy, unique_fields
-from broker_github import GitHub, Installation
+from broker import Broker, EnrollmentPolicy, GitHubOIDC, unique_fields
+from broker_github import App, GitHub
+from direct_lxd import DirectLXD
 
 
 def create_application(config):
-    platform = WorkflowPolicy(**config["platform"]["workflow"])
-    installations = {}
-    targets = []
-    enrollment = None
-    source_installation = None
-    if "enrollment" in config:
-        if config.get("sources"):
-            raise ValueError("Automatic enrollment and explicit source policies cannot be combined")
-        source_installation = Installation(**config["source_installation"])
-        enrollment = EnrollmentPolicy(**config["enrollment"])
-    for source in config.get("sources", []):
-        workflow = WorkflowPolicy(**source["workflow"])
-        installation = Installation(**source["installation"])
-        existing = installations.setdefault(workflow.repository_id, installation)
-        if existing != installation:
-            raise ValueError("Conflicting source installations")
-        targets.append(Target(workflow=workflow, **source["target"]))
-    dispatch = Installation(**config["platform"]["installation"])
-    github = GitHub(installations, dispatch, platform, config["platform"]["workflow_id"], source_installation)
-    return Broker(GitHubOIDC(config["audience"]), Journal(config["database"]), targets, platform, github, enrollment)
+    source = config["source_installation"]
+    github = GitHub(App(app_id=source["app_id"], key_path=source["key_path"]))
+    enrollment = EnrollmentPolicy(**config["enrollment"])
+    direct = DirectLXD(config["direct_lxd"], Path(os.environ["CREDENTIALS_DIRECTORY"]),
+                       Path("/var/lib/microcloud-bootstrap"))
+    return Broker(GitHubOIDC(config["audience"]), github, enrollment, direct)
 
 
 def application(environ, start_response):

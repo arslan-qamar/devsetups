@@ -451,19 +451,14 @@ def offer_management_vm(host_vars):
     subprocess.run(['ansible-playbook', '-i', 'localhost,', str(playbook), '--ask-become-pass',
                     '-e', json.dumps({'management_vars_file': str(variables)})],
                    check=True, cwd=HERE.parent)
-    register_runner = confirm('Register the management VM bootstrap runner with the private platform repository?')
-    setup_tunnel = confirm('Set up the Cloudflare Tunnel for mc-bootstrap.lannylabs.com?')
-    if register_runner or setup_tunnel:
+    if confirm('Set up the MicroCloud LXD broker and Cloudflare tunnels?'):
         default_key = Path('~/.ssh/microcloud-management').expanduser()
         answer = input(f'Management VM SSH private key [{default_key}]: ').strip()
         key = Path(answer).expanduser().resolve() if answer else default_key
         if not key.is_file():
             raise ValueError(f'Management VM SSH private key missing: {key}')
         helper = [sys.executable, str(playbook.with_name('configure-broker-tunnel.py'))]
-        if register_runner:
-            subprocess.run([*helper, '--register-runner-only', '--private-key', str(key)], check=True, cwd=HERE.parent)
-        if setup_tunnel:
-            subprocess.run([*helper, '--setup-broker', '--private-key', str(key)], check=True, cwd=HERE.parent)
+        subprocess.run([*helper, '--setup-broker', '--private-key', str(key)], check=True, cwd=HERE.parent)
 
 
 def next_step(path, node_role='platform'):

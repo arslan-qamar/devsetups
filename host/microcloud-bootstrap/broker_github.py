@@ -12,7 +12,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 import jwt
 
-from broker import MAIN_REF, DispatchUncertain, Rejected
+from broker import MAIN_REF, Rejected
 
 API = "https://api.github.com"
 API_VERSION = "2026-03-10"
@@ -54,9 +54,8 @@ def api_request(path, token, body=None):
 
 
 @dataclass(frozen=True)
-class Installation:
+class App:
     app_id: str
-    installation_id: int
     key_path: str
 
     def app_token(self):
@@ -71,6 +70,11 @@ class Installation:
         except (OSError, jwt.PyJWTError, ValueError) as exc:
             raise GitHubError("Unable to mint App JWT") from exc
 
+
+@dataclass(frozen=True)
+class Installation(App):
+    installation_id: int
+
     def token(self, repository_id, permissions):
         response = api_request(
             f"/app/installations/{self.installation_id:d}/access_tokens",
@@ -84,30 +88,26 @@ class Installation:
 
 
 class GitHub:
-    def __init__(self, source_installations, dispatch_installation, platform, workflow_id,
-                 enrollment_installation=None):
-        self.source_installations = source_installations
-        self.dispatch_installation = dispatch_installation
-        self.platform = platform
-        self.workflow_id = workflow_id
-        self.enrollment_installation = enrollment_installation
+    def __init__(self, enrollment_app):
+        self.enrollment_app = enrollment_app
 
-    def source_installation(self, repository_id):
-        return self.enrollment_installation or self.source_installations[repository_id]
-
-    def verify_source_installation(self, target):
+    def verify_source_installation(self, target, *, read_actions=False):
         policy = target.workflow
         try:
-            installation = self.source_installation(policy.repository_id)
             repository = quote(policy.repository, safe="/")
-            selected = api_request(f"/repos/{repository}/installation", installation.app_token())
-            if (selected.get("id") != installation.installation_id or
+            selected = api_request(f"/repos/{repository}/installation", self.enrollment_app.app_token())
+            installation_id = selected.get("id")
+            if (type(installation_id) is not int or installation_id <= 0 or
+                    str(selected.get("app_id")) != self.enrollment_app.app_id or
                     selected.get("repository_selection") != "selected" or selected.get("suspended_at") or
                     str((selected.get("account") or {}).get("id")) != policy.repository_owner_id):
                 raise Rejected("403 Forbidden", "Expected the trusted selected-repositories installation")
-            token = installation.token(
-                policy.repository_id, {"contents": "read"}
-            )
+            installation = Installation(app_id=self.enrollment_app.app_id, key_path=self.enrollment_app.key_path,
+                                        installation_id=installation_id)
+            permissions = {"contents": "read"}
+            if read_actions:
+                permissions["actions"] = "read"
+            token = installation.token(policy.repository_id, permissions)
             repositories = api_request("/installation/repositories?per_page=2", token)
         except GitHubError as exc:
             raise Rejected("403 Forbidden", "Repository could not be verified in the Source Read installation") from exc
@@ -117,16 +117,15 @@ class GitHub:
                 str((entries[0].get("owner") or {}).get("id")) != policy.repository_owner_id or
                 entries[0].get("full_name") != policy.repository):
             raise Rejected("403 Forbidden", "Repository is outside the Source Read installation")
+        return token
 
-    def read_source(self, target, claims, sha):
+    def read_source(self, target, claims, sha, token):
         policy = target.workflow
-        installation = self.source_installation(policy.repository_id)
         repository = quote(policy.repository, safe="/")
         path = quote(target.definition_path, safe="/")
         run_id = claims["run_id"]
         attempt = claims["run_attempt"]
         try:
-            token = installation.token(policy.repository_id, {"contents": "read", "actions": "read"})
             run = api_request(f"/repos/{repository}/actions/runs/{run_id}/attempts/{attempt}", token)
             if (
                 str((run.get("repository") or {}).get("id")) != policy.repository_id
@@ -163,65 +162,3 @@ class GitHub:
         current = api_request(f"/repos/{repository}/branches/main", token)
         if (current.get("commit") or {}).get("sha") != sha:
             raise Rejected("409 Conflict", "Source revision is no longer current")
-
-    def verify_current(self, target, sha):
-        policy = target.workflow
-        try:
-            token = self.source_installation(policy.repository_id).token(
-                policy.repository_id, {"contents": "read"}
-            )
-            self.compare_ref(policy, token, sha)
-        except GitHubError as exc:
-            raise Rejected("503 Service Unavailable", "Unable to verify source revision") from exc
-
-    def verify_platform_repository(self, repo, token):
-        metadata = api_request(f"/repos/{repo}", token)
-        if (
-            str(metadata.get("id")) != self.platform.repository_id
-            or str((metadata.get("owner") or {}).get("id")) != self.platform.repository_owner_id
-            or metadata.get("visibility") != "private"
-        ):
-            raise Rejected("403 Forbidden", "Platform repository must be private and match policy")
-
-    def dispatch(self, request_id):
-        repo = quote(self.platform.repository, safe="/")
-        workflow_id = quote(self.workflow_id, safe="")
-        if self.platform.ref != MAIN_REF:
-            raise Rejected("403 Forbidden", "Platform branch must be main")
-        try:
-            token = self.dispatch_installation.token(
-                self.platform.repository_id, {"actions": "write", "contents": "read"}
-            )
-            self.verify_platform_repository(repo, token)
-            current = api_request(f"/repos/{repo}/branches/main", token)
-            if (current.get("commit") or {}).get("sha") not in self.platform.workflow_shas:
-                raise Rejected("403 Forbidden", "Platform workflow revision is not approved")
-            run = api_request(
-                f"/repos/{repo}/actions/workflows/{workflow_id}/dispatches", token,
-                {"ref": "main", "inputs": {"request_id": request_id}},
-            )
-            return str(run.get("workflow_run_id", ""))
-        except GitHubError as exc:
-            raise DispatchUncertain() from exc
-
-    def platform_outcome(self, request):
-        repo = quote(self.platform.repository, safe="/")
-        run_id = request["platform_run_id"]
-        attempt = request["platform_run_attempt"] or "1"
-        try:
-            token = self.dispatch_installation.token(self.platform.repository_id, {"actions": "read"})
-            self.verify_platform_repository(repo, token)
-            run = api_request(f"/repos/{repo}/actions/runs/{run_id}/attempts/{attempt}", token)
-            if (
-                str((run.get("repository") or {}).get("id")) != self.platform.repository_id
-                or str(run.get("id")) != run_id
-                or str(run.get("run_attempt")) != attempt
-                or run.get("head_sha") not in self.platform.workflow_shas
-                or run.get("event") != "workflow_dispatch"
-            ):
-                return "invalid"
-            if run.get("status") != "completed":
-                return None
-            return run.get("conclusion") or "invalid"
-        except GitHubError as exc:
-            raise Rejected("503 Service Unavailable", "Unable to read platform outcome") from exc

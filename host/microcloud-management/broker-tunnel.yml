@@ -13,7 +13,7 @@
     - name: Verify the loopback broker rejects unauthenticated requests
       become: false
       ansible.builtin.uri:
-        url: http://127.0.0.1:8080/v1/requests
+        url: http://127.0.0.1:8080/v1/lxd/enroll
         method: POST
         status_code: 401
         return_content: true

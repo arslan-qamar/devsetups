@@ -1,42 +1,20 @@
 {
   "audience": "https://mc-bootstrap.lannylabs.com",
-  "database": "/var/lib/microcloud-bootstrap/requests.sqlite3",
-  "platform": {
-    "workflow_id": "microcloud-bootstrap.yml",
-    "workflow": {
-      "repository_id": "1484146204",
-      "repository_owner_id": "1772908",
-      "repository": "arslan-qamar/microcloud-wf",
-      "workflow_ref": "arslan-qamar/microcloud-wf/.github/workflows/microcloud-bootstrap.yml@refs/heads/main",
-      "ref": "refs/heads/main",
-      "environment": "microcloud-bootstrap",
-      "event_names": [
-        "workflow_dispatch"
-      ],
-      "workflow_shas": []
-    },
-    "installation": {
-      "app_id": "<platform-dispatch-app-id>",
-      "installation_id": 0,
-      "key_path": "/run/credentials/microcloud-bootstrap.service/dispatch-app.pem"
-    }
-  },
   "source_installation": {
     "app_id": "<source-read-app-id>",
-    "installation_id": 0,
     "key_path": "/run/credentials/microcloud-bootstrap.service/source-read-app.pem"
   },
   "enrollment": {
     "owner_id": "1772908",
     "caller_workflow": ".github/workflows/staging-microcloud.yml",
     "ref": "refs/heads/main",
-    "job_environment": "microcloud-staging-bootstrap",
+    "job_environment": "staging",
     "event_names": [
       "workflow_dispatch",
       "push"
     ],
-    "reusable_workflow": "arslan-qamar/microcloud-wf/.github/workflows/request-bootstrap.yml@refs/tags/microcloud-request-v2",
-    "reusable_sha": "<signed-reusable-workflow-ref-sha>",
+    "reusable_workflow": "arslan-qamar/microcloud-wf/.github/workflows/deploy-lxd.yml@refs/tags/microcloud-lxd-v1",
+    "reusable_sha": "1883ad44b2b15a5e32c20e9b742e7ab059c5ce4e",
     "environment": "microcloud-staging",
     "definition_path": "deploy/microcloud/projects/staging.yml",
     "project_policy": {
@@ -50,9 +28,11 @@
         "memory_gib": 6,
         "disk_gib": 60
       }
-    },
-    "project_aliases": {
-      "1150462102": "gaspeep-staging"
     }
+  },
+  "direct_lxd": {
+    "address": "192.0.2.10",
+    "server_name": "lxd-host.example.com",
+    "gateway": "wss://mc-lxd.lannylabs.com/v1/lxd"
   }
 }

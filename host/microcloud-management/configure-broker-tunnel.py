@@ -78,7 +78,7 @@ def configure(install):
     if tunnel is None:
         if record:
             raise ValueError(f"Existing DNS for {HOSTNAME} has no matching {NAME} tunnel.")
-        tunnel = cf("tunnels", "create", "--name", NAME, "--config-source", "cloudflare", account=account)
+        tunnel = cf("tunnels", "create", "--name", NAME, "--config-src", "cloudflare", account=account)
     tunnel_id = str(uuid.UUID(tunnel["id"]))
     if tunnel.get("config_src") != "cloudflare":
         raise ValueError(f"The {NAME} tunnel must be remotely managed.")
@@ -98,7 +98,8 @@ def configure(install):
     record = dns_record()
     verify_dns(record, expected)
     if normalized != INGRESS:
-        cf("tunnels", "config", "update", tunnel_id, "--tunnel-config-ingress", json.dumps(INGRESS), account=account)
+        cf("tunnels", "config", "update", tunnel_id,
+           "--body", json.dumps({"config": {"ingress": INGRESS}}), account=account)
     if record is None:
         cf("dns", "records", "create", "--zone", zone_id, "--body", json.dumps(expected))
 
@@ -110,8 +111,9 @@ class RejectRedirects(HTTPRedirectHandler):
 
 def verify_endpoint():
     opener = build_opener(RejectRedirects())
-    request = Request(f"https://{HOSTNAME}/v1/requests", method="POST", data=b"{}",
-                      headers={"Content-Type": "application/json"})
+    request = Request(f"https://{HOSTNAME}/v1/lxd/enroll", method="POST", data=b"{}",
+                      headers={"Content-Type": "application/json",
+                               "User-Agent": "MicroCloud-Bootstrap/1.0"})
     for attempt in range(6):
         try:
             with opener.open(request, timeout=5):
@@ -131,23 +133,114 @@ def verify_endpoint():
     raise ValueError(f"Tunnel and DNS are configured, but https://{HOSTNAME} did not return the expected broker response.")
 
 
+def configure_lxd_gateway(config):
+    hostname = f"mc-lxd.{ZONE}"
+    path = "/v1/lxd"
+    if config["gateway"] != f"wss://{hostname}{path}":
+        raise ValueError(f"Direct LXD setup expects wss://{hostname}{path}.")
+    zone = only_match(cf("zones", "list", "--name", ZONE), ZONE)
+    if not zone or zone["status"] != "active":
+        raise ValueError(f"The signed-in account needs an active {ZONE} zone.")
+    account = zone["account"]["id"]
+    tunnel = only_match(cf("tunnels", "list", "--name", "mc-lxd", "--is-deleted", "false",
+                           account=account), "mc-lxd")
+    record = only_match(cf("dns", "records", "list", "--zone", zone["id"], "--name", hostname), hostname)
+    if not tunnel or tunnel["config_src"] != "cloudflare" or not record:
+        raise ValueError("The dedicated mc-lxd connector and DNS record must exist.")
+    tunnel_id = str(uuid.UUID(tunnel["id"]))
+    verify_dns(record, {"type": "CNAME", "content": f"{tunnel_id}.cfargotunnel.com", "proxied": True})
+    ingress = [{"hostname": hostname, "path": "^/v1/lxd$", "service": "http://127.0.0.1:8081"},
+               {"service": "http_status:404"}]
+    legacy = [{"hostname": hostname, "service": f"tcp://{config['address']}:8443"}, ingress[-1]]
+    previous = cf("tunnels", "config", "get", tunnel_id, account=account)["config"]
+    current = [{k: v for k, v in rule.items() if v not in (None, "", {})}
+               for rule in previous.get("ingress", [])]
+    if current not in (legacy, ingress):
+        raise ValueError("The shared LXD tunnel has unexpected ingress. Review it before cutover.")
+    domain = hostname + path
+    application_name = "MicroCloud LXD broker sessions"
+    applications = cf("zero-trust", "access", "applications", "list", "--domain", domain, "--exact",
+                      account=account)
+    existing = [app for app in applications if app.get("domain") == domain]
+    if existing and (len(existing) != 1 or existing[0].get("name") != application_name):
+        raise ValueError("Unexpected Cloudflare Access application on the LXD gateway path.")
+
+    def update(configuration):
+        cf("tunnels", "config", "update", tunnel_id,
+           "--body", json.dumps({"config": configuration}), account=account)
+
+    restore_ingress = current != ingress
+    created_application = None
+    try:
+        if restore_ingress:
+            # Restrict ingress before enabling bypass on the exact WebSocket path.
+            update({**previous, "ingress": ingress})
+        if not existing:
+            created_application = cf("zero-trust", "access", "applications", "create", "--body", json.dumps({
+                "type": "self_hosted", "name": application_name, "domain": domain, "app_launcher_visible": False,
+                "policies": [{"name": "Authenticate at the MicroCloud gateway", "decision": "bypass",
+                              "include": [{"everyone": {}}]}],
+            }), account=account)["id"]
+        verify_lxd_gateway(domain)
+    except (Exception, KeyboardInterrupt) as exc:
+        rollback_errors = []
+        if created_application:
+            try:
+                cf("zero-trust", "access", "applications", "delete", created_application, "--force", account=account)
+            except Exception as rollback_error:
+                rollback_errors.append(f"Access application {created_application}: {rollback_error}")
+        if restore_ingress:
+            try:
+                update(previous)
+            except Exception as rollback_error:
+                rollback_errors.append(f"tunnel {tunnel_id}: {rollback_error}")
+        if rollback_errors:
+            raise ValueError(f"LXD gateway cutover failed ({exc}). Rollback failed for "
+                             + ", ".join(rollback_errors)) from exc
+        raise
+
+
+def verify_lxd_gateway(domain):
+    opener = build_opener(RejectRedirects())
+    request = Request(f"https://{domain}", headers={"User-Agent": "MicroCloud-Bootstrap/1.0"})
+    for attempt in range(6):
+        try:
+            with opener.open(request, timeout=5):
+                raise ValueError("LXD gateway accepted a request without a session.")
+        except HTTPError as response:
+            with response:
+                if response.code == 401 and response.read(256) == b"LXD session required\n":
+                    return
+        except (URLError, TimeoutError):
+            pass
+        if attempt < 5:
+            time.sleep(5)
+    raise ValueError("The LXD gateway did not reach its expected unauthenticated response.")
+
+
 @contextmanager
 def management_ssh_environment(key):
+    # The bootstrap wrapper may select classic sudo for local playbooks.
+    # Remote playbooks must use the guest's sudo or its inventory override.
+    env = os.environ.copy()
+    for name in ("ANSIBLE_SUDO_EXE", "ANSIBLE_BECOME_EXE"):
+        if env.get(name) == "/usr/bin/sudo.ws":
+            del env[name]
     if key is None:
-        yield os.environ
+        yield env
         return
     if not key.is_file():
         raise ValueError(f"Management VM SSH private key missing: {key}")
     probe = subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", str(key)],
                            capture_output=True, text=True)
     if probe.returncode == 0:
-        yield os.environ
+        yield env
         return
     if "incorrect passphrase" not in probe.stderr.lower():
         raise ValueError(f"Cannot read the management VM SSH key: {key}")
     with tempfile.TemporaryDirectory(prefix="mc-ssh-") as directory:
         socket = Path(directory) / "agent"
-        env = {**os.environ, "SSH_AUTH_SOCK": str(socket), "SSH_ASKPASS_REQUIRE": "never"}
+        env.update(SSH_AUTH_SOCK=str(socket), SSH_ASKPASS_REQUIRE="never")
         with subprocess.Popen(["ssh-agent", "-D", "-a", str(socket)],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as agent:
             try:
@@ -175,10 +268,8 @@ def main():
     parser.add_argument("--private-key", type=Path)
     parser.add_argument("--setup-broker", action="store_true",
                         help="Install the broker first using a reviewed policy and the staging Doppler credentials")
-    parser.add_argument("--register-runner-only", action="store_true",
-                        help="Register the management runner without changing the broker or Cloudflare")
     args = parser.parse_args()
-    if not args.register_runner_only and not shutil.which("cf"):
+    if not shutil.which("cf"):
         parser.error("Cloudflare CLI (cf) must already be installed on the host.")
     if not args.inventory.is_file():
         parser.error("Management VM inventory is missing.")
@@ -204,29 +295,20 @@ def main():
                            env=ssh_env, check=True)
 
     try:
-        if args.register_runner_only:
-            if not shutil.which("gh"):
-                raise ValueError("The host needs an authenticated GitHub CLI to register the management runner.")
-            runner_variables = {
-                **ssh_variables,
-                "microcloud_bootstrap_repository": "https://github.com/arslan-qamar/microcloud-wf",
-                "microcloud_bootstrap_repository_id": 1484146204,
-            }
-            with management_ssh_environment(key) as ssh_env:
-                subprocess.run(["ansible-playbook", "-i", str(args.inventory),
-                                str(HERE / "bootstrap-runner.yml"), "-e", json.dumps(runner_variables)],
-                               env=ssh_env, check=True)
-            return
         with broker_setup_inputs(args.setup_broker) as broker_inputs, management_ssh_environment(key) as ssh_env:
+            direct_lxd = None
             if broker_inputs:
                 subprocess.run(["ansible-playbook", "-i", str(args.inventory),
                                 str(HERE / "broker-service.yml"), "-e",
                                 json.dumps({**ssh_variables, **broker_inputs})],
                                env=ssh_env, check=True)
+                direct_lxd = json.loads(Path(broker_inputs["broker_config_source"]).read_text())["direct_lxd"]
             subprocess.run([*command, "--tags", "preflight", "-e", json.dumps(ssh_variables)],
                            env=ssh_env, check=True, timeout=25)
             configure(install)
         verify_endpoint()
+        if direct_lxd:
+            configure_lxd_gateway(direct_lxd)
     except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.SubprocessError) as exc:
         message = str(exc) if isinstance(exc, ValueError) else "Tunnel setup failed. Check the preceding setup output."
         parser.exit(1, f"{message}\n")
@@ -245,48 +327,94 @@ def doppler_secret(name):
     return result.stdout.strip()
 
 
-def doppler_app(role, filename):
-    prefix = f"MICROCLOUD_{role}"
-    app_id = doppler_secret(f"{prefix}_APP_ID")
-    installation_id = doppler_secret(f"{prefix}_INSTALLATION_ID")
-    private_key = doppler_secret(f"{prefix}_PRIVATE_KEY")
-    if not all(re.fullmatch(r"[1-9][0-9]*", value) for value in (app_id, installation_id)):
-        raise ValueError(f"Doppler App and installation IDs must be numeric for {role}.")
-    if not private_key.startswith(("-----BEGIN RSA PRIVATE KEY-----", "-----BEGIN PRIVATE KEY-----")):
-        raise ValueError(f"Doppler private key must be a PEM for {role}.")
-    return {
-        "app_id": app_id,
-        "installation_id": int(installation_id),
-        "key_path": f"/run/credentials/microcloud-bootstrap.service/{filename}",
-    }, private_key + "\n"
+def github_api(endpoint):
+    result = subprocess.run(["gh", "api", "--hostname", "github.com", endpoint],
+                            capture_output=True, text=True, timeout=30)
+    if result.returncode:
+        raise ValueError(f"GitHub lookup failed for {endpoint}. Check gh auth status and repository access.")
+    return json.loads(result.stdout)
+
+
+def generate_broker_config(path, source):
+    if not shutil.which("gh"):
+        raise ValueError("The host needs an authenticated GitHub CLI to generate the broker policy.")
+    sample = HERE.parent / "microcloud-bootstrap" / "broker-config.example.json"
+    config = json.loads(sample.read_text())
+    enrollment = config["enrollment"]
+    repo, reusable_path, tag_name = reusable_workflow_parts(enrollment["reusable_workflow"])
+    endpoint = f"repos/{repo}"
+    identity = github_api(endpoint)
+    if (str(identity["id"]) != "1484146204" or str(identity["owner"]["id"]) != enrollment["owner_id"] or
+            identity["visibility"] != "private"):
+        raise ValueError("GitHub repository identity or visibility differs from the sample policy.")
+    tag_object = github_api(f"{endpoint}/git/ref/tags/{tag_name}")["object"]
+    tag_commit = github_api(f"{endpoint}/commits/{tag_name}")["sha"]
+    if github_api(f"{endpoint}/contents/{reusable_path}?ref={tag_commit}").get("type") != "file":
+        raise ValueError("The tagged LXD workflow is missing.")
+    enrollment["reusable_sha"] = tag_object["sha"]
+    config["source_installation"] = source
+    config["direct_lxd"]["address"] = input("LXD address reachable from the management VM: ").strip()
+    config["direct_lxd"]["server_name"] = input("Name on the LXD server certificate: ").strip()
+    validate_broker_config(config)
+    print(f"Verified private platform repository {repo} ({identity['id']}).")
+    print(f"Reusable tag {tag_name} resolves to commit {tag_commit}.")
+    rendered = json.dumps(config, indent=2) + "\n"
+    print(rendered)
+    if input(f"Approve this broker policy and save it to {path}? [y/N]: ").strip().lower() not in {"y", "yes"}:
+        raise ValueError("Broker policy approval cancelled.")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("x", encoding="utf-8") as file:
+        file.write(rendered)
+
+
+def reusable_workflow_parts(ref):
+    match = re.fullmatch(r"(arslan-qamar/microcloud-wf)/([.]github/workflows/deploy-lxd[.]yml)@refs/tags/([A-Za-z0-9_.-]+)", ref)
+    if not match:
+        raise ValueError("Broker enrollment must pin a tagged deploy-lxd.yml workflow in microcloud-wf.")
+    return match.groups()
+
+
+def validate_broker_config(config):
+    enrollment = config["enrollment"]
+    direct = config["direct_lxd"]
+    if "project_aliases" in enrollment:
+        raise ValueError("Remove project_aliases before reinstalling. Projects now use repo-<repository-id>-staging.")
+    reusable_workflow_parts(enrollment["reusable_workflow"])
+    sample = HERE.parent / "microcloud-bootstrap" / "broker-config.example.json"
+    expected_fields = json.loads(sample.read_text())["enrollment"].keys()
+    if (enrollment.keys() != expected_fields or
+            not re.fullmatch(r"[1-9][0-9]*", enrollment["owner_id"]) or
+            not re.fullmatch(r"[0-9a-f]{40}", enrollment["reusable_sha"]) or
+            enrollment["environment"] != "microcloud-staging" or enrollment["ref"] != "refs/heads/main" or
+            not enrollment["job_environment"] or not config["audience"] or config["audience"].endswith(".invalid") or
+            direct["gateway"] != f"wss://mc-lxd.{ZONE}/v1/lxd" or
+            not direct["address"] or not direct["server_name"] or
+            ("repository_id" in direct and not re.fullmatch(r"[1-9][0-9]{0,19}", direct["repository_id"]))):
+        raise ValueError("Provide a reviewed direct LXD broker policy with a workflow pin and LXD endpoint.")
 
 
 def reviewed_broker_config(path):
     try:
         config = json.loads(path.read_text())
-        sources = config.get("sources", [])
-        enrollment = config.get("enrollment")
-        if (not isinstance(sources, list) or bool(sources) == bool(enrollment) or
-                config["database"] != "/var/lib/microcloud-bootstrap/requests.sqlite3" or
-                not config["audience"] or config["audience"].endswith(".invalid")):
-            raise ValueError()
-        if enrollment and (
-            not re.fullmatch(r"[1-9][0-9]*", enrollment["owner_id"]) or
-            not re.fullmatch(r"[0-9a-f]{40}", enrollment["reusable_sha"])
-        ):
-            raise ValueError()
-        for entry in [config["platform"], *sources]:
-            workflow = entry["workflow"]
-            revisions = workflow["workflow_shas"]
-            if (not isinstance(revisions, list) or not revisions or
-                    any(not re.fullmatch(r"[0-9a-f]{40}", sha) for sha in revisions) or
-                    any(not re.fullmatch(r"[1-9][0-9]*", workflow[field])
-                        for field in ("repository_id", "repository_owner_id"))):
-                raise ValueError()
-    except (ValueError, KeyError, TypeError, AttributeError):
-        raise ValueError("Provide a reviewed broker config with repository IDs, approved workflow "
-                         "revisions and the example database path.") from None
-    return config
+        direct = config["direct_lxd"]
+        enrollment = config["enrollment"]
+        # The previous installer stored the active direct workflow separately
+        # from the retired dispatch workflow. Preserve only the active pin.
+        if "workflow" in direct and "enrollment" in direct:
+            raise ValueError("Conflicting direct LXD workflow overrides.")
+        if "workflow" in direct:
+            workflow = direct.pop("workflow")
+            if set(workflow) != {"reusable_workflow", "reusable_sha", "job_environment"}:
+                raise ValueError("Unexpected direct LXD workflow override fields.")
+            enrollment.update(workflow)
+        if "enrollment" in direct:
+            if "repository_id" not in direct:
+                raise ValueError("The alternate enrollment must pin a repository ID.")
+            config["enrollment"] = direct.pop("enrollment")
+        validate_broker_config(config)
+        return {key: config[key] for key in ("audience", "enrollment", "direct_lxd", "source_installation")}
+    except (KeyError, TypeError, AttributeError, OSError) as exc:
+        raise ValueError("Provide a reviewed direct LXD broker policy with a workflow pin and LXD endpoint.") from exc
 
 
 @contextmanager
@@ -298,31 +426,27 @@ def broker_setup_inputs(enabled):
         raise ValueError("The host needs the Doppler CLI and access to mc-creds/stg.")
     default = Path.home() / ".config" / "microcloud-bootstrap" / "config.json"
     path = Path(input(f"Reviewed broker JSON configuration [{default}]: ").strip() or default).expanduser().resolve()
+    app_id = doppler_secret("MICROCLOUD_SOURCE_READ_APP_ID")
+    if not re.fullmatch(r"[1-9][0-9]*", app_id):
+        raise ValueError("The Source Read App ID in Doppler must be numeric.")
+    source = {"app_id": app_id, "key_path": "/run/credentials/microcloud-bootstrap.service/source-read-app.pem"}
     if not path.is_file():
-        raise ValueError(f"Reviewed broker JSON configuration is missing: {path}")
+        generate_broker_config(path, source)
     config = reviewed_broker_config(path)
-    dispatch, dispatch_key = doppler_app("PLATFORM_DISPATCH", "dispatch-app.pem")
-    source, source_key = doppler_app("SOURCE_READ", "source-read-app.pem")
-    config["platform"]["installation"] = dispatch
-    if "enrollment" in config:
-        config["source_installation"] = source
-    else:
-        for entry in config["sources"]:
-            entry["installation"] = source
+    config["source_installation"] = source
+    credentials = path.parent / "lxd"
+    required = ("lxd-admin.crt", "lxd-admin.key", "lxd-server.crt", "lxd-session.key")
+    if any(not (credentials / name).is_file() for name in required):
+        raise ValueError(f"Direct LXD requires the platform credentials in {credentials}.")
+    if (credentials / "lxd-session.key").stat().st_size != 32:
+        raise ValueError("The LXD session signing key must be 32 bytes.")
 
     with tempfile.TemporaryDirectory(prefix="mc-broker-") as directory:
-        inputs = {}
-        for variable, filename, content in (
-            ("broker_config_source", "config.json", json.dumps(config)),
-            ("broker_dispatch_key_source", "dispatch-app.pem", dispatch_key),
-            ("broker_source_read_key_source", "source-read-app.pem", source_key),
-        ):
-            destination = Path(directory) / filename
-            fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as file:
-                file.write(content)
-            inputs[variable] = str(destination)
-        yield inputs
+        destination = Path(directory) / "config.json"
+        fd = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            json.dump(config, file)
+        yield {"broker_config_source": str(destination), "broker_direct_lxd_credentials": str(credentials)}
 
 
 if __name__ == "__main__":
