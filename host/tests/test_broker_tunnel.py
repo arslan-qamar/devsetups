@@ -18,6 +18,23 @@ TOKEN = "x" * 30
 
 
 class BrokerTunnelTests(unittest.TestCase):
+    def test_known_commit_pin_is_repaired_only_after_approval(self):
+        sample = SCRIPT.parents[1] / "microcloud-bootstrap" / "broker-config.example.json"
+        config = json.loads(sample.read_text())
+        expected = config["enrollment"]["reusable_sha"]
+        config["enrollment"]["reusable_sha"] = "89c190ce574747ea9671caf28d54db56bfe36fe3"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "policy.json"
+            path.write_text(json.dumps(config))
+            with patch("builtins.input", return_value="n"), patch("builtins.print"):
+                with self.assertRaisesRegex(ValueError, "cancelled"):
+                    tunnel.repair_reusable_pin(path, config)
+            self.assertEqual(json.loads(path.read_text()), config)
+            with patch("builtins.input", return_value="y"), patch("builtins.print"):
+                tunnel.repair_reusable_pin(path, config)
+            self.assertEqual(config["enrollment"]["reusable_sha"], expected)
+            self.assertEqual(json.loads(path.read_text()), config)
+
     def test_setup_rejects_obsolete_project_aliases_before_installing(self):
         sample = SCRIPT.parents[1] / "microcloud-bootstrap" / "broker-config.example.json"
         config = json.loads(sample.read_text())
@@ -86,7 +103,7 @@ class BrokerTunnelTests(unittest.TestCase):
                 self.assertFalse(any(file.exists() for file in files))
             self.assertEqual(json.loads(policy.read_text()), config)
 
-    def test_generation_pins_commit_behind_annotated_tag(self):
+    def test_generation_pins_tag_revision_reported_by_actions(self):
         tag_sha, tag_commit = "b" * 40, "c" * 40
         with tempfile.TemporaryDirectory() as directory:
             policy = Path(directory) / "config.json"
@@ -104,7 +121,7 @@ class BrokerTunnelTests(unittest.TestCase):
                 )
             config = json.loads(policy.read_text())
             self.assertNotIn("platform", config)
-            self.assertEqual(config["enrollment"]["reusable_sha"], tag_commit)
+            self.assertEqual(config["enrollment"]["reusable_sha"], tag_sha)
             self.assertEqual(config["direct_lxd"]["address"], "192.0.2.10")
             self.assertEqual(config["direct_lxd"]["server_name"], "arslan-host")
             self.assertIn(str(policy.parent / "lxd" / "lxd-server.crt"), openssl.call_args.args[0])

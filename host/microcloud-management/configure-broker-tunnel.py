@@ -420,11 +420,12 @@ def generate_broker_config(path, source, lxd_address=None):
     if (str(identity["id"]) != "1484146204" or str(identity["owner"]["id"]) != enrollment["owner_id"] or
             identity["visibility"] != "private"):
         raise ValueError("GitHub repository identity or visibility differs from the sample policy.")
-    github_api(f"{endpoint}/git/ref/tags/{tag_name}")
+    tag_revision = github_api(f"{endpoint}/git/ref/tags/{tag_name}")["object"]["sha"]
     tag_commit = github_api(f"{endpoint}/commits/{tag_name}")["sha"]
     if github_api(f"{endpoint}/contents/{reusable_path}?ref={tag_commit}").get("type") != "file":
         raise ValueError("The tagged LXD workflow is missing.")
-    enrollment["reusable_sha"] = tag_commit
+    # Actions reports the annotated tag object as the revision for this tagged call.
+    enrollment["reusable_sha"] = tag_revision
     config["source_installation"] = source
     config["direct_lxd"]["address"] = (
         str(lxd_address) if lxd_address is not None else input("LXD address reachable from the management VM: ").strip()
@@ -494,6 +495,30 @@ def reviewed_broker_config(path):
         raise ValueError("Provide a reviewed direct LXD broker policy with a workflow pin and LXD endpoint.") from exc
 
 
+def repair_reusable_pin(path, config):
+    enrollment = config["enrollment"]
+    ref = "arslan-qamar/microcloud-wf/.github/workflows/deploy-lxd.yml@refs/tags/microcloud-lxd-v1"
+    commit = "89c190ce574747ea9671caf28d54db56bfe36fe3"
+    revision = "1883ad44b2b15a5e32c20e9b742e7ab059c5ce4e"
+    if (enrollment["reusable_workflow"], enrollment["reusable_sha"]) != (ref, commit):
+        return
+    saved = json.loads(path.read_text())
+    direct = saved["direct_lxd"]
+    saved_pin = direct.get("enrollment", direct.get("workflow", saved["enrollment"]))
+    print(f"GitHub Actions reports reusable workflow revision {revision} for {ref}.")
+    if input(f"Replace the resolved commit pin in {path} with this revision? [y/N]: ").strip().lower() not in {"y", "yes"}:
+        raise ValueError("Broker policy revision update cancelled.")
+    saved_pin["reusable_sha"] = revision
+    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
+        temporary = Path(stream.name)
+        stream.write(json.dumps(saved, indent=2) + "\n")
+    try:
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    enrollment["reusable_sha"] = revision
+
+
 @contextmanager
 def broker_setup_inputs(enabled, lxd_address=None):
     if not enabled:
@@ -523,6 +548,7 @@ def broker_setup_inputs(enabled, lxd_address=None):
     if lxd_address is not None and config["direct_lxd"]["address"] != str(lxd_address):
         raise ValueError(f"Reviewed broker policy {path} uses a different LXD address. "
                          f"Review the policy against the saved platform address {lxd_address}.")
+    repair_reusable_pin(path, config)
     config["source_installation"] = source
 
     with tempfile.TemporaryDirectory(prefix="mc-broker-") as directory:
