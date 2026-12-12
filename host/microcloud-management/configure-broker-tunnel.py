@@ -279,8 +279,15 @@ def main():
     parser.add_argument("--lxd-address", type=IPv4Address, help="Use the LXD address already saved during bootstrap")
     parser.add_argument("--setup-broker", action="store_true",
                         help="Install the broker first using a reviewed policy and the staging Doppler credentials")
+    parser.add_argument("--broker-only", action="store_true", help="Install and verify the broker without changing tunnels")
+    parser.add_argument("--reusable-workflow-tag", help="Switch the reviewed policy to this published workflow tag")
+    parser.add_argument("--reusable-workflow-revision", help="Approved GitHub revision for the selected tag")
     args = parser.parse_args()
-    if not shutil.which("cf"):
+    if bool(args.reusable_workflow_tag) != bool(args.reusable_workflow_revision):
+        parser.error("Supply the reusable workflow tag and its approved revision together.")
+    if args.reusable_workflow_tag and not (args.setup_broker or args.broker_only):
+        parser.error("A reusable workflow update requires broker installation.")
+    if not args.broker_only and not shutil.which("cf"):
         parser.error("Cloudflare CLI (cf) must already be installed on the host.")
     if not args.inventory.is_file():
         parser.error("Management VM inventory is missing.")
@@ -306,7 +313,9 @@ def main():
                            env=ssh_env, check=True)
 
     try:
-        with broker_setup_inputs(args.setup_broker, args.lxd_address) as broker_inputs, management_ssh_environment(key) as ssh_env:
+        workflow_pin = (args.reusable_workflow_tag, args.reusable_workflow_revision) if args.reusable_workflow_tag else None
+        with (broker_setup_inputs(args.setup_broker or args.broker_only, args.lxd_address, workflow_pin) as broker_inputs,
+              management_ssh_environment(key) as ssh_env):
             direct_lxd = None
             if broker_inputs:
                 subprocess.run(["ansible-playbook", "-i", str(args.inventory),
@@ -319,6 +328,10 @@ def main():
             if direct_lxd:
                 subprocess.run([*command, "--tags", "gateway-preflight", "-e", json.dumps(ssh_variables)],
                                env=ssh_env, check=True, timeout=25)
+            if args.broker_only:
+                verify_endpoint()
+                print(f"Broker updated and verified at https://{HOSTNAME}.")
+                return
             configure(install)
             verify_endpoint()
             if direct_lxd:
@@ -460,7 +473,7 @@ def validate_broker_config(config):
     reusable_workflow_parts(enrollment["reusable_workflow"])
     sample = HERE.parent / "microcloud-bootstrap" / "broker-config.example.json"
     expected_fields = json.loads(sample.read_text())["enrollment"].keys()
-    if (enrollment.keys() != expected_fields or
+    if (enrollment.keys() - {"caller_workflow"} != expected_fields or
             not re.fullmatch(r"[1-9][0-9]*", enrollment["owner_id"]) or
             not re.fullmatch(r"[0-9a-f]{40}", enrollment["reusable_sha"]) or
             enrollment["environment"] != "microcloud-staging" or enrollment["ref"] != "refs/heads/main" or
@@ -490,6 +503,7 @@ def reviewed_broker_config(path):
                 raise ValueError("The alternate enrollment must pin a repository ID.")
             config["enrollment"] = direct.pop("enrollment")
         validate_broker_config(config)
+        config["enrollment"].pop("caller_workflow", None)
         return {key: config[key] for key in ("audience", "enrollment", "direct_lxd", "source_installation")}
     except (KeyError, TypeError, AttributeError, OSError) as exc:
         raise ValueError("Provide a reviewed direct LXD broker policy with a workflow pin and LXD endpoint.") from exc
@@ -519,8 +533,24 @@ def repair_reusable_pin(path, config):
     enrollment["reusable_sha"] = revision
 
 
+def update_reusable_workflow(config, tag, revision):
+    enrollment = config["enrollment"]
+    repository, workflow, _ = reusable_workflow_parts(enrollment["reusable_workflow"])
+    ref = f"{repository}/{workflow}@refs/tags/{tag}"
+    reusable_workflow_parts(ref)
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise ValueError("Expected a full approved reusable workflow revision.")
+    endpoint = f"repos/{repository}"
+    if github_api(f"{endpoint}/git/ref/tags/{tag}")["object"]["sha"] != revision:
+        raise ValueError("The published reusable tag does not match the approved revision.")
+    commit = github_api(f"{endpoint}/commits/{tag}")["sha"]
+    if github_api(f"{endpoint}/contents/{workflow}?ref={commit}").get("type") != "file":
+        raise ValueError("The approved revision does not contain the reusable workflow.")
+    enrollment.update(reusable_workflow=ref, reusable_sha=revision)
+
+
 @contextmanager
-def broker_setup_inputs(enabled, lxd_address=None):
+def broker_setup_inputs(enabled, lxd_address=None, workflow_pin=None):
     if not enabled:
         yield {}
         return
@@ -548,7 +578,10 @@ def broker_setup_inputs(enabled, lxd_address=None):
     if lxd_address is not None and config["direct_lxd"]["address"] != str(lxd_address):
         raise ValueError(f"Reviewed broker policy {path} uses a different LXD address. "
                          f"Review the policy against the saved platform address {lxd_address}.")
-    repair_reusable_pin(path, config)
+    if workflow_pin:
+        update_reusable_workflow(config, *workflow_pin)
+    else:
+        repair_reusable_pin(path, config)
     config["source_installation"] = source
 
     with tempfile.TemporaryDirectory(prefix="mc-broker-") as directory:
@@ -557,6 +590,14 @@ def broker_setup_inputs(enabled, lxd_address=None):
         with os.fdopen(fd, "w", encoding="utf-8") as file:
             json.dump(config, file)
         yield {"broker_config_source": str(destination), "broker_direct_lxd_credentials": str(credentials)}
+        if workflow_pin:
+            with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as stream:
+                temporary = Path(stream.name)
+                stream.write(json.dumps(config, indent=2) + "\n")
+            try:
+                temporary.replace(path)
+            finally:
+                temporary.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

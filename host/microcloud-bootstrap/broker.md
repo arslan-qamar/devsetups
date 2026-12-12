@@ -1,8 +1,11 @@
 # Direct LXD enrollment broker
 
 GitHub-hosted jobs POST an OIDC token and a short-lived public client certificate
-to /v1/lxd/enroll. The broker verifies the caller workflow, the pinned reusable
-workflow, the Source Read App installation, the current commit and project definition.
+to /v1/lxd/enroll. The broker verifies the repository and its Source Read App
+installation, the approved GitHub environment, the pinned reusable workflow,
+and the run's current main-branch commit and project definition.
+Any caller workflow on main can use that reusable workflow if it passes the
+environment's deployment protections.
 It reconciles an isolated bridge and restricted LXD project and returns an expiring
 gateway session, project, network, member and pinned server certificate.
 

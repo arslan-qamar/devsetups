@@ -3,7 +3,7 @@
 import json
 import logging
 import re
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
 import jwt
 
@@ -29,18 +29,15 @@ class WorkflowPolicy:
     repository_id: str
     repository_owner_id: str
     repository: str
-    workflow_ref: str
     ref: str
     environment: str
     event_names: tuple[str, ...]
-    workflow_shas: tuple[str, ...]
 
     def authorize(self, claims):
         expected = {
             "repository_id": self.repository_id,
             "repository_owner_id": self.repository_owner_id,
             "repository": self.repository,
-            "workflow_ref": self.workflow_ref,
             "ref": self.ref,
             "environment": self.environment,
             "runner_environment": "github-hosted",
@@ -48,8 +45,6 @@ class WorkflowPolicy:
         if any(claims.get(key) != value for key, value in expected.items()):
             return False
         if claims.get("event_name") not in self.event_names:
-            return False
-        if claims.get("workflow_sha") not in self.workflow_shas:
             return False
         return all(
             isinstance(claims.get(key), str) and RUN_ID.fullmatch(claims[key])
@@ -68,7 +63,6 @@ class Target:
 @dataclass(frozen=True)
 class EnrollmentPolicy:
     owner_id: str
-    caller_workflow: str
     ref: str
     job_environment: str
     event_names: tuple[str, ...]
@@ -90,22 +84,19 @@ class EnrollmentPolicy:
             raise Rejected("403 Forbidden", "Repository is outside enrollment policy")
         project = f"repo-{repository_id}-staging"
         workflow = WorkflowPolicy(
-            repository_id, self.owner_id, repository, f"{repository}/{self.caller_workflow}@{self.ref}",
-            self.ref, self.job_environment, self.event_names, (),
+            repository_id, self.owner_id, repository, self.ref, self.job_environment, self.event_names,
         )
         return Target(workflow, environment, self.definition_path,
                       {**self.project_policy, "project": project})
 
     def authorize(self, claims, environment):
         target = self.target(claims.get("repository_id"), claims.get("repository"), environment)
-        workflow_sha = claims.get("workflow_sha")
         if (claims.get("job_workflow_sha") != self.reusable_sha or
-                claims.get("job_workflow_ref") != self.reusable_workflow or
-                not isinstance(workflow_sha, str) or not SHA.fullmatch(workflow_sha)):
+                claims.get("job_workflow_ref") != self.reusable_workflow):
             LOG.warning("Rejected reusable workflow ref=%r revision=%r",
                         str(claims.get("job_workflow_ref"))[:300], str(claims.get("job_workflow_sha"))[:80])
             raise Rejected("403 Forbidden", "Reusable request workflow is outside enrollment policy")
-        if not replace(target.workflow, workflow_shas=(workflow_sha,)).authorize(claims):
+        if not target.workflow.authorize(claims):
             raise Rejected("403 Forbidden", "Caller is outside reusable workflow policy")
         return target
 

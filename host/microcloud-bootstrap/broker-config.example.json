@@ -6,7 +6,6 @@
   },
   "enrollment": {
     "owner_id": "1772908",
-    "caller_workflow": ".github/workflows/staging-microcloud.yml",
     "ref": "refs/heads/main",
     "job_environment": "staging",
     "event_names": [

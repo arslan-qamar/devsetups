@@ -27,28 +27,41 @@ DEFINITION = json.dumps({
 }).encode()
 
 
-def workflow(repository, repository_id, file, environment, sha):
+def workflow(repository, repository_id, environment):
     return WorkflowPolicy(
         repository_id=repository_id, repository_owner_id="10", repository=repository,
-        workflow_ref=f"{repository}/.github/workflows/{file}@refs/heads/main",
         ref="refs/heads/main", environment=environment, event_names=("workflow_dispatch",),
-        workflow_shas=(sha,),
     )
 
 
-def claims(policy, run_id):
-    return {
-        "repository": policy.repository, "repository_id": policy.repository_id,
-        "repository_owner_id": policy.repository_owner_id, "workflow_ref": policy.workflow_ref,
-        "ref": policy.ref, "environment": policy.environment, "workflow_sha": policy.workflow_shas[0],
-        "sha": policy.workflow_shas[0], "runner_environment": "github-hosted", "event_name": "workflow_dispatch",
-        "run_id": run_id, "run_attempt": "1",
-    }
+class EnrollmentTests(unittest.TestCase):
+    def setUp(self):
+        sample = BOOTSTRAP_DIR / "broker-config.example.json"
+        self.policy = EnrollmentPolicy(**json.loads(sample.read_text())["enrollment"])
+        self.claims = {
+            "repository": "example/gaspeep", "repository_id": "20",
+            "repository_owner_id": self.policy.owner_id, "ref": "refs/heads/main",
+            "environment": self.policy.job_environment, "runner_environment": "github-hosted",
+            "event_name": "workflow_dispatch", "run_id": "123", "run_attempt": "1",
+            "job_workflow_ref": self.policy.reusable_workflow, "job_workflow_sha": self.policy.reusable_sha,
+        }
+
+    def test_caller_filename_and_revision_do_not_affect_enrollment(self):
+        for extra in ({}, {"workflow_ref": "example/gaspeep/.github/workflows/microcloud.yaml@refs/heads/main",
+                            "workflow_sha": SOURCE_SHA}):
+            target = self.policy.authorize(self.claims | extra, self.policy.environment)
+            self.assertEqual(target.project_policy["project"], "repo-20-staging")
+
+    def test_rejects_unapproved_branch_environment_and_reusable_revision(self):
+        for change in ({"ref": "refs/heads/demo"}, {"environment": "production"},
+                       {"job_workflow_sha": PLATFORM_SHA}, {"job_workflow_ref": "example/other"}):
+            with self.subTest(change=change), self.assertRaises(Rejected):
+                self.policy.authorize(self.claims | change, self.policy.environment)
 
 
 class DispatchTests(unittest.TestCase):
     def test_source_token_uses_current_repository_installation(self):
-        policy = workflow("example/gaspeep", "20", "staging.yml", "bootstrap", SOURCE_SHA)
+        policy = workflow("example/gaspeep", "20", "bootstrap")
         github = GitHub(App("30", "/app.pem"))
         target = SimpleNamespace(workflow=policy)
         installation = {
@@ -83,7 +96,7 @@ class DispatchTests(unittest.TestCase):
                 token.assert_not_called()
 
     def test_source_requires_the_current_main_commit(self):
-        policy = workflow("example/gaspeep", "20", "staging.yml", "bootstrap", SOURCE_SHA)
+        policy = workflow("example/gaspeep", "20", "bootstrap")
         with patch("broker_github.api_request", return_value={
             "protected": False, "commit": {"sha": SOURCE_SHA},
         }) as api:

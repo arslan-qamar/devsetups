@@ -80,6 +80,7 @@ class BrokerTunnelTests(unittest.TestCase):
         config = json.loads(sample.read_text())
         config["audience"] = "https://broker.example.com"
         config["enrollment"]["reusable_sha"] = "b" * 40
+        config["enrollment"]["caller_workflow"] = ".github/workflows/staging-microcloud.yml"
         with tempfile.TemporaryDirectory() as directory:
             policy = Path(directory) / "policy.json"
             policy.write_text(json.dumps(config))
@@ -96,6 +97,7 @@ class BrokerTunnelTests(unittest.TestCase):
                     files = [Path(inputs["broker_config_source"])]
                     rendered = json.loads(Path(inputs["broker_config_source"]).read_text())
                     self.assertNotIn("platform", rendered)
+                    self.assertNotIn("caller_workflow", rendered["enrollment"])
                     self.assertEqual(rendered["source_installation"]["app_id"], "21")
                     self.assertNotIn("installation_id", rendered["source_installation"])
                     for file in files:
