@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interactive host inputs and explicitly confirmed raw-disk preparation."""
+"""Plan or continue MicroCloud setup on this host."""
 import argparse
 import importlib.util
 import ipaddress
@@ -359,6 +359,31 @@ def write_vars(path, values):
     print(f'Saved {path}')
 
 
+def management_public_key(key_path):
+    if not os.path.lexists(key_path):
+        if key_path.suffix != '.pub':
+            raise ValueError('Use a .pub filename for the new SSH public key.')
+        private_key = key_path.with_suffix('')
+        if os.path.lexists(private_key):
+            if not confirm(f'Recover the public key from {private_key}?'):
+                return None
+            public_key = run(['ssh-keygen', '-y', '-f', str(private_key)])
+            if not public_key.startswith('ssh-ed25519 '):
+                raise ValueError('The existing private key is not Ed25519.')
+            with key_path.open('x') as stream:
+                stream.write(public_key + '\n')
+        else:
+            if not confirm(f'Generate a dedicated Ed25519 SSH key pair at {private_key}?'):
+                return None
+            key_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            subprocess.run(['ssh-keygen', '-t', 'ed25519', '-f', str(private_key)], check=True)
+    key = key_path.read_text().strip().split()
+    if len(key) < 2 or key[0] != 'ssh-ed25519':
+        raise ValueError('Select an Ed25519 SSH public key file.')
+    run(['ssh-keygen', '-l', '-f', str(key_path)])
+    return ' '.join(key[:2])
+
+
 def generate_management_vars(host_vars, output):
     import yaml
 
@@ -370,27 +395,9 @@ def generate_management_vars(host_vars, output):
         raise ValueError(f'Expected MicroCloud settings in {host_vars}.')
     key_path = Path(input('Dedicated SSH public key file [~/.ssh/microcloud-management.pub]: ').strip()
                     or '~/.ssh/microcloud-management.pub').expanduser()
-    if not os.path.lexists(key_path):
-        if key_path.suffix != '.pub':
-            raise ValueError('Use a .pub filename for the new SSH public key.')
-        private_key = key_path.with_suffix('')
-        if os.path.lexists(private_key):
-            if not confirm(f'Recover the public key from {private_key}?'):
-                return False
-            public_key = run(['ssh-keygen', '-y', '-f', str(private_key)])
-            if not public_key.startswith('ssh-ed25519 '):
-                raise ValueError('The existing private key is not Ed25519.')
-            with key_path.open('x') as stream:
-                stream.write(public_key + '\n')
-        else:
-            if not confirm(f'Generate a dedicated Ed25519 SSH key pair at {private_key}?'):
-                return False
-            key_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            subprocess.run(['ssh-keygen', '-t', 'ed25519', '-f', str(private_key)], check=True)
-    key = key_path.read_text().strip().split()
-    if len(key) < 2 or key[0] != 'ssh-ed25519':
-        raise ValueError('Select an Ed25519 SSH public key file.')
-    run(['ssh-keygen', '-l', '-f', str(key_path)])
+    public_key = management_public_key(key_path)
+    if public_key is None:
+        return False
 
     links = {link['ifname'] for link in json.loads(run(['ip', '-j', 'link', 'show']))}
 
@@ -412,7 +419,7 @@ def generate_management_vars(host_vars, output):
     if not re.fullmatch(r'[a-zA-Z0-9_.-]+', bridge):
         raise ValueError(f'Invalid workload bridge name: {bridge}')
     values = {
-        'management_ssh_public_key': ' '.join(key[:2]),
+        'management_ssh_public_key': public_key,
         'management_egress_interface': egress,
         'management_egress_gateway': ipv4_prompt('Management VM internet gateway', gateway if gateway != '--' else ''),
         'management_lxd_address': ipv4_prompt('Host LXD API IPv4 address', lxd_address),
@@ -432,10 +439,45 @@ def generate_management_vars(host_vars, output):
     return True
 
 
-def offer_management_vm(host_vars):
+def local_lxd_clustered():
+    response = run(['curl', '--fail', '--silent', '--show-error', '--max-time', '10',
+                    '--unix-socket', '/var/snap/lxd/common/lxd/unix.socket',
+                    'http://localhost/1.0/cluster'])
+    return json.loads(response)['metadata']['enabled']
+
+
+def offer_cluster_initialization(host_vars):
+    import yaml
+
+    if local_lxd_clustered():
+        print('Local LXD is already clustered. Skipping MicroCloud initialization.')
+        return True
+
+    saved = yaml.safe_load(host_vars.read_text())
+    disk = saved['microcloud_storage_device']
+    address = ipaddress.IPv4Interface(saved['microcloud_member_address']).ip
+    print(f'Initialize one member at {address} with local storage on {disk}.')
+    print('In the MicroCloud prompts, select only this member and disk, and skip Ceph and OVN.')
+    if not confirm('Have you reviewed the host firewall and network topology, and want to initialize now?'):
+        return False
+    privileged(['bash', str(HERE / 'microcloud-preflight.sh'), '--storage-device', disk,
+                '--member-interface', saved['microcloud_member_interface'],
+                '--egress-interface', saved['microcloud_egress_interface']])
+    privileged(['/snap/bin/microcloud', 'init'])
+    if not local_lxd_clustered():
+        raise ValueError('MicroCloud initialization did not leave local LXD clustered.')
+    return True
+
+
+def offer_management_vm(host_vars, *, ready=False):
     playbook = HERE / 'microcloud-management' / 'provision.yml'
     default_vars = playbook.with_name('management.vars.yml')
+    if ready:
+        if offer_cluster_initialization(host_vars):
+            offer_broker_setup(playbook, default_vars, host_vars)
+        return
     if not confirm('Provision the management VM and apply its host routing and firewall rules?'):
+        offer_cluster_initialization(host_vars)
         return
     if choose('Management VM settings', ['Generate settings', 'Use an existing vars file'], str,
               default=2 if default_vars.is_file() else 1) == 'Generate settings':
@@ -448,42 +490,132 @@ def offer_management_vm(host_vars):
     if not variables.is_file():
         raise ValueError(f'Management VM vars file missing: {variables}. '
                          f'Prepare host-specific inputs using {playbook.with_name("management.vars.example.yml")}.')
+    if variables == default_vars:
+        import yaml
+
+        key_path = Path.home() / '.ssh/microcloud-management.pub'
+        settings = yaml.safe_load(variables.read_text())
+        if not os.path.lexists(key_path.with_suffix('')):
+            if os.path.lexists(key_path):
+                raise ValueError(f'The private key for {key_path} is missing. Review the existing public key.')
+            public_key = management_public_key(key_path)
+            if public_key is None:
+                return
+            settings['management_ssh_public_key'] = public_key
+            write_vars(variables, settings)
+        elif key_path.is_file():
+            public_key = ' '.join(key_path.read_text().split()[:2])
+            if public_key != settings.get('management_ssh_public_key') and confirm(
+                    f'Update the saved management VM settings to use {key_path}?'):
+                settings['management_ssh_public_key'] = management_public_key(key_path)
+                write_vars(variables, settings)
     subprocess.run(['ansible-playbook', '-i', 'localhost,', str(playbook), '--ask-become-pass',
                     '-e', json.dumps({'management_vars_file': str(variables)})],
                    check=True, cwd=HERE.parent)
+    if offer_cluster_initialization(host_vars):
+        offer_broker_setup(playbook, variables, host_vars)
+
+
+def offer_broker_setup(playbook, management_vars, host_vars):
     if confirm('Set up the MicroCloud LXD broker and Cloudflare tunnels?'):
+        import yaml
+
+        if management_vars.is_file():
+            lxd_address = str(ipaddress.IPv4Address(yaml.safe_load(management_vars.read_text())['management_lxd_address']))
+        else:
+            lxd_address = str(ipaddress.IPv4Interface(
+                yaml.safe_load(host_vars.read_text())['microcloud_member_address']).ip)
         default_key = Path('~/.ssh/microcloud-management').expanduser()
         answer = input(f'Management VM SSH private key [{default_key}]: ').strip()
         key = Path(answer).expanduser().resolve() if answer else default_key
         if not key.is_file():
             raise ValueError(f'Management VM SSH private key missing: {key}')
         helper = [sys.executable, str(playbook.with_name('configure-broker-tunnel.py'))]
-        subprocess.run([*helper, '--setup-broker', '--private-key', str(key)], check=True, cwd=HERE.parent)
+        subprocess.run([*helper, '--setup-broker', '--private-key', str(key), '--lxd-address', lxd_address],
+                       check=True, cwd=HERE.parent)
 
 
-def next_step(path, node_role='platform'):
-    actions = ['Finish (skip playbook)', 'Run read-only preflight', 'Preview bootstrap', 'Apply bootstrap']
-    if node_role == 'platform':
-        actions.extend(['Provision management VM', 'Generate management VM settings'])
-    action = choose('Next step', actions, str)
-    if action == 'Finish (skip playbook)':
-        return
-    if action == 'Provision management VM':
-        offer_management_vm(path)
-        return
-    if action == 'Generate management VM settings':
-        generate_management_vars(path, HERE / 'microcloud-management' / 'management.vars.yml')
-        return
+def platform_stages():
+    snap_names = {line.split()[0] for line in run(['snap', 'list']).splitlines() if line.split()}
+    components = {'lxd', 'microcloud'} <= snap_names
+    clustered = 'lxd' in snap_names and local_lxd_clustered()
+
+    virsh = ['virsh', '-c', 'qemu:///system']
+    name = 'microcloud-management'
+    networks = run([*virsh, 'net-list', '--name']).splitlines()
+    domains = run([*virsh, 'list', '--state-running', '--name']).splitlines()
+    owned = {}
+    if name in networks:
+        network = ET.fromstring(run([*virsh, 'net-dumpxml', name]))
+        if (network.find("./bridge[@name='mc-mgmt']") is None or
+                network.find("./ip[@address='172.28.240.1'][@netmask='255.255.255.0']") is None):
+            raise ValueError('The existing management network has unexpected settings. Review its libvirt definition.')
+        owned['mc-mgmt'] = '172.28.240.0/24'
+    management = (bool(owned) and name in domains and
+                  subprocess.run(['systemctl', 'is-active', '--quiet', 'microcloud-management-network.service'],
+                                 check=False).returncode == 0)
+    if management:
+        domain = ET.fromstring(run([*virsh, 'dumpxml', name]))
+        management = domain.find(f"./devices/interface/source[@network='{name}']") is not None
+    return components, management, clustered, owned
+
+
+def show_platform_plan(path, stages):
+    components, management, clustered, _ = stages
+    print(f'\nSaved host settings: {path}')
+    print(f'  MicroCloud and LXD snaps: {"installed" if components else "installation pending"}')
+    print(f'  Management VM and network: {"running" if management else "provisioning pending"}')
+    print(f'  Local cluster: {"initialized" if clustered else "initialization pending"}')
+    print('  Broker and tunnels: optional setup or repair')
+
+
+def continue_platform(path, stages):
+    import yaml
+
+    components, management, clustered, owned = stages
+    if not clustered:
+        settings = yaml.safe_load(path.read_text())
+        errors = network_check.validate(
+            settings['microcloud_member_interface'], settings['microcloud_member_address'],
+            settings['microcloud_egress_interface'], settings['microcloud_egress_address'],
+            [settings['microcloud_management_cidr'], settings['microcloud_workload_cidr']],
+            json.loads(run(['ip', '-j', '-4', 'address', 'show'])),
+            json.loads(run(['ip', '-j', '-4', 'route', 'show', 'table', 'all'])),
+            owned=owned)
+        if errors:
+            raise ValueError('\n'.join(errors))
+    if not components:
+        if clustered:
+            raise ValueError('Local LXD is already clustered and a required snap is missing. Review the existing cluster.')
+        bootstrap_playbook(path, 'platform', owned=owned)
+    offer_management_vm(path, ready=management)
+
+
+def bootstrap_playbook(path, node_role, *, action='Apply bootstrap', owned=None):
+    variables = {'microcloud_vars_file': str(path.resolve()), 'microcloud_node_role': node_role}
+    if owned:
+        variables['microcloud_owned_networks'] = owned
     command = ['ansible-playbook', '-i', 'localhost,', str(HERE / 'microcloud.yml'),
-               '--ask-become-pass', '-e', json.dumps({'microcloud_vars_file': str(path.resolve()),
-                                                      'microcloud_node_role': node_role})]
+               '--ask-become-pass', '-e', json.dumps(variables)]
     if action == 'Run read-only preflight':
         command += ['-e', 'microcloud_preflight_only=true']
     elif action == 'Preview bootstrap':
         command += ['--check']
     subprocess.run(command, check=True, cwd=HERE.parent)
-    if action == 'Apply bootstrap' and node_role == 'platform':
-        offer_management_vm(path)
+
+
+def next_step(path, node_role='platform'):
+    if node_role == 'platform':
+        stages = platform_stages()
+        show_platform_plan(path, stages)
+        if confirm('Continue setup from the current stage?'):
+            continue_platform(path, stages)
+        return
+
+    actions = ['Finish (skip playbook)', 'Run read-only preflight', 'Preview bootstrap', 'Apply bootstrap']
+    action = choose('Next step', actions, str)
+    if action != 'Finish (skip playbook)':
+        bootstrap_playbook(path, node_role, action=action)
 
 
 def main():
@@ -491,11 +623,22 @@ def main():
     parser.add_argument('--role', choices=['platform', 'join'], default='platform')
     parser.add_argument('--output', type=Path)
     parser.add_argument('--list', action='store_true', help='List disks/interfaces without sudo, prompts or writes')
+    parser.add_argument('--plan', action='store_true', help='Show platform setup progress without applying changes')
     parser.add_argument('--erase-existing-storage', action='store_true',
                         help='Allow erasing existing ZFS/Ceph signatures after disk-specific confirmation')
     args = parser.parse_args()
     if args.output is None:
         args.output = HERE / ('microcloud.join.vars.yml' if args.role == 'join' else 'microcloud.vars.yml')
+    if args.plan:
+        if args.role != 'platform':
+            parser.error('--plan is available for platform setup')
+        if args.output.is_file():
+            show_platform_plan(args.output, platform_stages())
+        else:
+            print(f'No saved settings at {args.output}.')
+            print('Planned stages: host prerequisites, disk and network settings, component snaps, '
+                  'optional management VM, cluster initialization, optional broker and tunnels.')
+        return
     tools = ['lsblk', 'wipefs', 'udevadm', 'nmcli', 'ip', 'ansible-playbook']
     if args.role == 'platform':
         tools += ['virsh', 'qemu-system-x86_64']
@@ -516,14 +659,28 @@ def main():
     if not args.output.parent.is_dir():
         raise ValueError('The output directory must already exist.')
     if args.output.exists():
-        action = choose('An existing vars file is available',
-                        ['Configure again', 'Reuse it', 'Repair saved NIC settings'], str)
+        actions = ['Continue setup', 'Preview setup', 'Configure again', 'Repair saved NIC settings',
+                   'Generate management VM settings', 'Exit'] if args.role == 'platform' else [
+                       'Configure again', 'Reuse it', 'Repair saved NIC settings']
+        action = choose('An existing vars file is available', actions, str)
+        if action == 'Exit':
+            return
+        if action == 'Preview setup':
+            show_platform_plan(args.output, platform_stages())
+            return
+        if action == 'Generate management VM settings':
+            generate_management_vars(args.output, HERE / 'microcloud-management' / 'management.vars.yml')
+            return
         if action == 'Repair saved NIC settings':
             repair_saved_network(args.output)
             return
-        if action == 'Reuse it':
+        if action in ('Reuse it', 'Continue setup'):
             next_step(args.output, args.role)
             return
+    if args.role == 'platform':
+        stages = platform_stages()
+        if stages[2]:
+            raise ValueError('Local LXD is already clustered. Use Continue setup or Repair saved NIC settings.')
     print(f'MicroCloud setup mode: {args.role}. Select one local storage disk; MicroCloud creates ZFS later.')
     vm_paths = libvirt_disk_paths()
     available = disks()
@@ -593,19 +750,24 @@ def main():
     changes = [(device, profile_changes(device)) for device in (member, egress)]
     for device, fields in changes:
         print(f"IPv4 profile changes on {device['name']}: {fields or 'none'}")
-    if not confirm('Continue with this configuration and the listed static network changes?'):
+    if args.role == 'platform':
+        show_platform_plan(args.output, stages)
+    if not confirm('Apply the reviewed disk and network settings and continue setup?'):
         return
     prepare_storage(selected, erase_existing_storage=args.erase_existing_storage)
     for device, fields in changes:
         apply_network(device, fields)
     write_vars(args.output, values)
-    next_step(args.output, args.role)
+    if args.role == 'platform':
+        continue_platform(args.output, stages)
+    else:
+        next_step(args.output, args.role)
 
 
 if __name__ == '__main__':
     try:
         main()
-    except (ValueError, OSError, subprocess.SubprocessError, ET.ParseError, EOFError) as exc:
+    except (ValueError, KeyError, OSError, subprocess.SubprocessError, ET.ParseError, EOFError) as exc:
         print(f'Setup stopped: {exc}', file=sys.stderr)
         sys.exit(1)
     except KeyboardInterrupt:

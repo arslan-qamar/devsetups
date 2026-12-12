@@ -58,6 +58,7 @@ class NetworkCheckTests(unittest.TestCase):
             {'family': 'inet', 'local': '172.28.240.1', 'prefixlen': 24}]})
         self.routes.append({'dst': '172.28.240.0/24', 'dev': 'mc-mgmt', 'protocol': 'kernel'})
         self.routes.append({'dst': '172.28.240.0/24', 'dev': 'mc-mgmt', 'table': '240', 'scope': 'link'})
+        self.routes.append({'dst': '172.28.240.0/24', 'dev': 'mc-mgmt', 'table': '241', 'scope': 'link'})
         self.routes.append({'dst': '172.28.241.0/24', 'table': '240', 'type': 'unreachable'})
         arguments = ('br0', '192.168.0.13/24', 'wlo1', '192.168.1.254/24',
                      ['172.28.240.0/24', '172.28.241.0/24'], self.addresses, self.routes)

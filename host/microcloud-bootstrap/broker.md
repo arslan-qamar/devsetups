@@ -11,9 +11,12 @@ override and migrates its active pin into enrollment. Dispatch configuration and
 SQLite request journal are retired.
 
 Run python3 host/microcloud-management/configure-broker-tunnel.py --setup-broker.
-Source Read App credentials come from mc-creds/stg in Doppler. Beside the reviewed
-config, keep an lxd directory containing lxd-admin.crt, lxd-admin.key, lxd-server.crt
-and a 32-byte lxd-session.key. The provisioner private key stays on the platform.
+Source Read App credentials come from mc-creds/stg in Doppler. After local
+MicroCloud initialization, the installer can create the lxd directory beside
+the reviewed config. It asks before registering the broker's client certificate
+as an LXD administrator and saves the pinned server certificate and a 32-byte
+session key. An existing directory must already contain lxd-admin.crt,
+lxd-admin.key, lxd-server.crt, and lxd-session.key.
 The shared gateway forwards client TLS to LXD and requires broker sessions.
 
 The management VM needs outbound Internet access and private LXD access.

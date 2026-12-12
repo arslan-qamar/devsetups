@@ -43,16 +43,19 @@ class BrokerTunnelTests(unittest.TestCase):
             [{"name": tunnel.ZONE, "id": ZONE_ID, "account": {"id": ACCOUNT}, "status": "active"}],
             [{"name": "mc-lxd", "id": TUNNEL_ID, "config_src": "cloudflare"}],
             [{"name": host, "type": "CNAME", "content": f"{TUNNEL_ID}.cfargotunnel.com", "proxied": True}],
-            {"config": previous}, [], {}, {"id": "new-app"}, {}, {},
+            {"config": previous}, [], TOKEN, {}, {"id": "new-app"}, {}, {},
         ]) as cf, patch.object(tunnel, "verify_lxd_gateway", side_effect=ValueError("probe failed")):
+            install = Mock()
             with self.assertRaisesRegex(ValueError, "probe failed"):
-                tunnel.configure_lxd_gateway({"gateway": f"wss://{host}/v1/lxd", "address": address})
+                tunnel.configure_lxd_gateway({"gateway": f"wss://{host}/v1/lxd", "address": address}, install)
+        install.assert_called_once_with(TOKEN)
         self.assertEqual(cf.call_args_list[4].args[:4], ("zero-trust", "access", "applications", "list"))
-        self.assertEqual(cf.call_args_list[5], call("tunnels", "config", "update", TUNNEL_ID, "--body",
+        self.assertEqual(cf.call_args_list[5], call("tunnels", "token", "get", TUNNEL_ID, account=ACCOUNT))
+        self.assertEqual(cf.call_args_list[6], call("tunnels", "config", "update", TUNNEL_ID, "--body",
                                                   json.dumps({"config": updated}), account=ACCOUNT))
-        self.assertEqual(cf.call_args_list[7], call("zero-trust", "access", "applications", "delete",
+        self.assertEqual(cf.call_args_list[8], call("zero-trust", "access", "applications", "delete",
                                                   "new-app", "--force", account=ACCOUNT))
-        self.assertEqual(cf.call_args_list[8], call("tunnels", "config", "update", TUNNEL_ID, "--body",
+        self.assertEqual(cf.call_args_list[9], call("tunnels", "config", "update", TUNNEL_ID, "--body",
                                                   json.dumps({"config": previous}), account=ACCOUNT))
 
     def test_setup_builds_private_temporary_config_with_doppler_app_ids(self):
@@ -83,22 +86,28 @@ class BrokerTunnelTests(unittest.TestCase):
                 self.assertFalse(any(file.exists() for file in files))
             self.assertEqual(json.loads(policy.read_text()), config)
 
-    def test_generation_pins_annotated_tag_object_and_reviewed_main(self):
-        main_sha, tag_sha, tag_commit = "a" * 40, "b" * 40, "c" * 40
+    def test_generation_pins_commit_behind_annotated_tag(self):
+        tag_sha, tag_commit = "b" * 40, "c" * 40
         with tempfile.TemporaryDirectory() as directory:
             policy = Path(directory) / "config.json"
             with unittest.mock.patch.object(tunnel, "github_api", side_effect=[
                 {"id": 1484146204, "owner": {"id": 1772908}, "visibility": "private"},
                 {"object": {"sha": tag_sha}}, {"sha": tag_commit},
                 {"type": "file"},
-            ]) as github, unittest.mock.patch("builtins.input", side_effect=["192.0.2.10", "lxd-host", "y"]), \
+            ]) as github, unittest.mock.patch("builtins.input", side_effect=["y"]), \
+                    unittest.mock.patch.object(tunnel.subprocess, "check_output", return_value=(
+                        "X509v3 Subject Alternative Name:\n    DNS:arslan-host, IP Address:127.0.0.1\n"
+                    )) as openssl, \
                     unittest.mock.patch("builtins.print"):
                 tunnel.generate_broker_config(
-                    policy, {"app_id": "21"},
+                    policy, {"app_id": "21"}, lxd_address="192.0.2.10",
                 )
             config = json.loads(policy.read_text())
             self.assertNotIn("platform", config)
-            self.assertEqual(config["enrollment"]["reusable_sha"], tag_sha)
+            self.assertEqual(config["enrollment"]["reusable_sha"], tag_commit)
+            self.assertEqual(config["direct_lxd"]["address"], "192.0.2.10")
+            self.assertEqual(config["direct_lxd"]["server_name"], "arslan-host")
+            self.assertIn(str(policy.parent / "lxd" / "lxd-server.crt"), openssl.call_args.args[0])
 
             self.assertEqual(config["source_installation"], {"app_id": "21"})
             self.assertTrue(github.call_args.args[0].endswith(f"?ref={tag_commit}"))

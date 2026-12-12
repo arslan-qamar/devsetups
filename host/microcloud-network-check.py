@@ -32,7 +32,8 @@ def validate(member, member_cidr, egress, egress_cidr, planned, addresses, route
         owner = owned.get(route.get('dev'))
         if owner and route.get('protocol') == 'kernel' and network.subnet_of(owner):
             continue
-        if owner == network and str(route.get('table')) == '240' and route.get('scope') == 'link' and not route.get('gateway'):
+        if (owner == network and str(route.get('table')) in ('240', '241') and
+                route.get('scope') == 'link' and not route.get('gateway')):
             continue
         if owned and str(route.get('table')) == '240' and route.get('type') == 'unreachable' and network in networks:
             continue

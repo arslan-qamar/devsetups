@@ -14,7 +14,7 @@
       "push"
     ],
     "reusable_workflow": "arslan-qamar/microcloud-wf/.github/workflows/deploy-lxd.yml@refs/tags/microcloud-lxd-v1",
-    "reusable_sha": "1883ad44b2b15a5e32c20e9b742e7ab059c5ce4e",
+    "reusable_sha": "89c190ce574747ea9671caf28d54db56bfe36fe3",
     "environment": "microcloud-staging",
     "definition_path": "deploy/microcloud/projects/staging.yml",
     "project_policy": {

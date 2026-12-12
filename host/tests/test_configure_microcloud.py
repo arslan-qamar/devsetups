@@ -158,36 +158,79 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(wizard.parse_dns('119.40.106.35 | 119.40.106.36\n192.168.0.1'),
                          ['119.40.106.35', '119.40.106.36', '192.168.0.1'])
 
-    def test_platform_apply_offers_management_vm_with_its_own_vars(self):
+    def test_platform_setup_provisions_missing_management_vm_with_its_own_vars(self):
         with tempfile.TemporaryDirectory() as directory:
             variables = Path(directory) / 'reviewed management.yml'
             variables.touch()
-            with mock.patch.object(wizard, 'choose', side_effect=['Apply bootstrap', 'Use an existing vars file']), \
-                    mock.patch.object(wizard, 'confirm', side_effect=[True, False, False]), \
+            with mock.patch.object(wizard, 'choose', return_value='Use an existing vars file'), \
+                    mock.patch.object(wizard, 'confirm', side_effect=[True, False]), \
+                    mock.patch.object(wizard, 'offer_cluster_initialization', return_value=True) as initialize, \
                     mock.patch('builtins.input', return_value=str(variables)), \
                     mock.patch.object(wizard.subprocess, 'run') as run:
-                wizard.next_step(Path('/tmp/host vars.yml'))
-            bootstrap, management = [call.args[0] for call in run.call_args_list]
-            self.assertIn(str(wizard.HERE / 'microcloud.yml'), bootstrap)
+                wizard.offer_management_vm(Path('/tmp/host vars.yml'))
+            initialize.assert_called_once_with(Path('/tmp/host vars.yml'))
+            management = run.call_args.args[0]
             self.assertIn(str(wizard.HERE / 'microcloud-management' / 'provision.yml'), management)
             self.assertEqual(json.loads(management[-1]), {'management_vars_file': str(variables)})
+
+    def test_platform_resumes_with_existing_management_network(self):
+        settings = {
+            'microcloud_member_interface': 'wlo1', 'microcloud_member_address': '192.168.1.254/24',
+            'microcloud_egress_interface': 'enp4s0', 'microcloud_egress_address': '192.168.2.12/24',
+            'microcloud_management_cidr': '172.28.240.0/24', 'microcloud_workload_cidr': '172.28.241.0/24',
+        }
+        owned = {'mc-mgmt': '172.28.240.0/24'}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'host.yml'
+            path.write_text(json.dumps(settings))
+            with mock.patch.object(wizard, 'platform_stages', return_value=(True, True, False, owned)), \
+                    mock.patch.object(wizard, 'confirm', return_value=True), \
+                    mock.patch.object(wizard, 'run', return_value='[]'), \
+                    mock.patch.object(wizard.network_check, 'validate', return_value=[]) as validate, \
+                    mock.patch.object(wizard, 'bootstrap_playbook') as bootstrap, \
+                    mock.patch.object(wizard, 'offer_management_vm') as management:
+                wizard.next_step(path)
+            bootstrap.assert_not_called()
+            management.assert_called_once_with(path, ready=True)
+            self.assertEqual(validate.call_args.kwargs['owned'], owned)
 
     def test_management_tunnel_runs_after_vm_provisioning_when_approved(self):
         with tempfile.TemporaryDirectory() as directory:
             variables = Path(directory) / 'management.yml'
             key = Path(directory) / 'management-key'
-            variables.touch()
+            variables.write_text('management_lxd_address: 192.0.2.10\n')
             key.touch()
             with mock.patch.object(wizard, 'choose', return_value='Use an existing vars file'), \
                     mock.patch.object(wizard, 'confirm', side_effect=[True, True]), \
+                    mock.patch.object(wizard, 'offer_cluster_initialization', return_value=True), \
                     mock.patch('builtins.input', side_effect=[str(variables), str(key)]), \
                     mock.patch.object(wizard.subprocess, 'run') as run:
                 wizard.offer_management_vm(Path('/tmp/host vars.yml'))
             management, tunnel = [call.args[0] for call in run.call_args_list]
             self.assertIn(str(wizard.HERE / 'microcloud-management' / 'provision.yml'), management)
-            self.assertEqual(tunnel[-4:], [
+            self.assertEqual(tunnel[-6:], [
                 str(wizard.HERE / 'microcloud-management' / 'configure-broker-tunnel.py'),
-                '--setup-broker', '--private-key', str(key),
+                '--setup-broker', '--private-key', str(key), '--lxd-address', '192.0.2.10',
+            ])
+
+    def test_cluster_init_rechecks_saved_disk_and_skips_existing_cluster(self):
+        with tempfile.TemporaryDirectory() as directory:
+            variables = Path(directory) / 'host.yml'
+            disk = '/dev/disk/by-id/nvme-test'
+            variables.write_text(f'microcloud_storage_device: {disk}\n'
+                                 'microcloud_member_address: 192.168.0.28/24\n'
+                                 'microcloud_member_interface: enp4s0\n'
+                                 'microcloud_egress_interface: wlo1\n')
+            with mock.patch.object(wizard, 'local_lxd_clustered', side_effect=[False, True, True]), \
+                    mock.patch.object(wizard, 'confirm', return_value=True) as confirm, \
+                    mock.patch.object(wizard, 'privileged') as privileged:
+                self.assertTrue(wizard.offer_cluster_initialization(variables))
+                self.assertTrue(wizard.offer_cluster_initialization(variables))
+            confirm.assert_called_once()
+            self.assertEqual(privileged.call_args_list, [
+                mock.call(['bash', str(wizard.HERE / 'microcloud-preflight.sh'), '--storage-device', disk,
+                           '--member-interface', 'enp4s0', '--egress-interface', 'wlo1']),
+                mock.call(['/snap/bin/microcloud', 'init']),
             ])
 
     def test_generate_management_vars_uses_host_defaults(self):

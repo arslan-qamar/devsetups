@@ -2,12 +2,15 @@
 """Publish the broker through Cloudflare using the provisioning user's cf login."""
 
 import argparse
+import base64
 from contextlib import contextmanager
 import json
+from ipaddress import IPv4Address
 import os
 from pathlib import Path
 import re
 import shutil
+import ssl
 import subprocess
 import tempfile
 import time
@@ -59,6 +62,13 @@ def verify_dns(record, expected):
         raise ValueError(f"Existing DNS record for {HOSTNAME} conflicts with the broker tunnel.")
 
 
+def connector_token(tunnel_id, account):
+    token = cf("tunnels", "token", "get", tunnel_id, account=account)
+    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_+/=-]{20,4096}", token):
+        raise ValueError("Cloudflare returned an invalid connector token.")
+    return token
+
+
 def configure(install):
     cf("auth", "whoami")
     zone = only_match(cf("zones", "list", "--name", ZONE), ZONE)
@@ -90,10 +100,7 @@ def configure(install):
     normalized = [{k: v for k, v in rule.items() if v not in (None, "", {})} for rule in rules]
     if normalized and normalized not in (INGRESS, [INGRESS[-1]]):
         raise ValueError(f"The {NAME} tunnel already has different ingress rules.")
-    token = cf("tunnels", "token", "get", tunnel_id, account=account)
-    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_+/=-]{20,4096}", token):
-        raise ValueError("Cloudflare returned an invalid connector token.")
-    install(token)
+    install(connector_token(tunnel_id, account))
 
     record = dns_record()
     verify_dns(record, expected)
@@ -133,7 +140,7 @@ def verify_endpoint():
     raise ValueError(f"Tunnel and DNS are configured, but https://{HOSTNAME} did not return the expected broker response.")
 
 
-def configure_lxd_gateway(config):
+def configure_lxd_gateway(config, install):
     hostname = f"mc-lxd.{ZONE}"
     path = "/v1/lxd"
     if config["gateway"] != f"wss://{hostname}{path}":
@@ -146,7 +153,7 @@ def configure_lxd_gateway(config):
                            account=account), "mc-lxd")
     record = only_match(cf("dns", "records", "list", "--zone", zone["id"], "--name", hostname), hostname)
     if not tunnel or tunnel["config_src"] != "cloudflare" or not record:
-        raise ValueError("The dedicated mc-lxd connector and DNS record must exist.")
+        raise ValueError("The dedicated mc-lxd tunnel and DNS record must exist.")
     tunnel_id = str(uuid.UUID(tunnel["id"]))
     verify_dns(record, {"type": "CNAME", "content": f"{tunnel_id}.cfargotunnel.com", "proxied": True})
     ingress = [{"hostname": hostname, "path": "^/v1/lxd$", "service": "http://127.0.0.1:8081"},
@@ -169,6 +176,7 @@ def configure_lxd_gateway(config):
         cf("tunnels", "config", "update", tunnel_id,
            "--body", json.dumps({"config": configuration}), account=account)
 
+    install(connector_token(tunnel_id, account))
     restore_ingress = current != ingress
     created_application = None
     try:
@@ -203,19 +211,21 @@ def configure_lxd_gateway(config):
 def verify_lxd_gateway(domain):
     opener = build_opener(RejectRedirects())
     request = Request(f"https://{domain}", headers={"User-Agent": "MicroCloud-Bootstrap/1.0"})
+    observed = "no response"
     for attempt in range(6):
         try:
             with opener.open(request, timeout=5):
                 raise ValueError("LXD gateway accepted a request without a session.")
         except HTTPError as response:
             with response:
+                observed = f"HTTP {response.code}"
                 if response.code == 401 and response.read(256) == b"LXD session required\n":
                     return
         except (URLError, TimeoutError):
-            pass
+            observed = "connection failed or timed out"
         if attempt < 5:
             time.sleep(5)
-    raise ValueError("The LXD gateway did not reach its expected unauthenticated response.")
+    raise ValueError(f"The LXD gateway did not return the expected unauthenticated HTTP 401 (last probe: {observed}).")
 
 
 @contextmanager
@@ -266,6 +276,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inventory", type=Path, default=HERE / "inventory.ini")
     parser.add_argument("--private-key", type=Path)
+    parser.add_argument("--lxd-address", type=IPv4Address, help="Use the LXD address already saved during bootstrap")
     parser.add_argument("--setup-broker", action="store_true",
                         help="Install the broker first using a reviewed policy and the staging Doppler credentials")
     args = parser.parse_args()
@@ -287,15 +298,15 @@ def main():
     if key:
         ssh_variables["ansible_ssh_private_key_file"] = str(key)
 
-    def install(token):
+    def install(token, *, gateway=False):
         with tempfile.NamedTemporaryFile(mode="w", prefix="mc-tunnel-", suffix=".json") as variables:
-            json.dump({**ssh_variables, "broker_tunnel_token": token}, variables)
+            json.dump({**ssh_variables, "broker_tunnel_token": token, "lxd_gateway_connector": gateway}, variables)
             variables.flush()
             subprocess.run([*command, "--skip-tags", "preflight", "-e", f"@{variables.name}"],
                            env=ssh_env, check=True)
 
     try:
-        with broker_setup_inputs(args.setup_broker) as broker_inputs, management_ssh_environment(key) as ssh_env:
+        with broker_setup_inputs(args.setup_broker, args.lxd_address) as broker_inputs, management_ssh_environment(key) as ssh_env:
             direct_lxd = None
             if broker_inputs:
                 subprocess.run(["ansible-playbook", "-i", str(args.inventory),
@@ -305,10 +316,13 @@ def main():
                 direct_lxd = json.loads(Path(broker_inputs["broker_config_source"]).read_text())["direct_lxd"]
             subprocess.run([*command, "--tags", "preflight", "-e", json.dumps(ssh_variables)],
                            env=ssh_env, check=True, timeout=25)
+            if direct_lxd:
+                subprocess.run([*command, "--tags", "gateway-preflight", "-e", json.dumps(ssh_variables)],
+                               env=ssh_env, check=True, timeout=25)
             configure(install)
-        verify_endpoint()
-        if direct_lxd:
-            configure_lxd_gateway(direct_lxd)
+            verify_endpoint()
+            if direct_lxd:
+                configure_lxd_gateway(direct_lxd, lambda token: install(token, gateway=True))
     except (ValueError, KeyError, TypeError, AttributeError, OSError, subprocess.SubprocessError) as exc:
         message = str(exc) if isinstance(exc, ValueError) else "Tunnel setup failed. Check the preceding setup output."
         parser.exit(1, f"{message}\n")
@@ -327,6 +341,51 @@ def doppler_secret(name):
     return result.stdout.strip()
 
 
+def local_lxd_request(path, payload=None):
+    command = ["curl", "--fail-with-body", "--silent", "--show-error", "--max-time", "10",
+               "--unix-socket", "/var/snap/lxd/common/lxd/unix.socket", f"http://localhost{path}"]
+    if payload is not None:
+        command += ["--header", "Content-Type: application/json", "--data-binary", "@-"]
+    response = subprocess.run(command, input=json.dumps(payload) if payload is not None else None,
+                              capture_output=True, text=True)
+    if response.returncode:
+        error = json.loads(response.stdout).get("error") if response.stdout else response.stderr.strip()
+        raise ValueError(f"Local LXD request failed for {path}: {error}")
+    return json.loads(response.stdout)["metadata"]
+
+
+def prepare_local_broker_credentials(credentials):
+    environment = local_lxd_request("/1.0")["environment"]
+    if not environment["server_clustered"]:
+        raise ValueError("Initialize local MicroCloud before creating broker credentials.")
+    certificate = environment["certificate"]
+    if not certificate.startswith("-----BEGIN CERTIFICATE-----"):
+        raise ValueError("The local LXD API did not provide its server certificate.")
+    credentials.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if credentials.exists() or credentials.is_symlink():
+        raise ValueError(f"Review the existing credential directory at {credentials}.")
+    with tempfile.TemporaryDirectory(dir=credentials.parent) as temporary:
+        staging = Path(temporary) / "lxd"
+        staging.mkdir(mode=0o700)
+        subprocess.run(["openssl", "req", "-new", "-x509", "-newkey", "ec",
+                        "-pkeyopt", "ec_paramgen_curve:P-256", "-noenc", "-days", "365",
+                        "-subj", "/CN=microcloud-bootstrap-broker",
+                        "-addext", "extendedKeyUsage=clientAuth",
+                        "-keyout", str(staging / "lxd-admin.key"),
+                        "-out", str(staging / "lxd-admin.crt")], check=True, capture_output=True)
+        (staging / "lxd-server.crt").write_text(certificate + "\n")
+        (staging / "lxd-session.key").write_bytes(os.urandom(32))
+        for path in staging.iterdir():
+            path.chmod(0o600)
+        client_certificate = ssl.PEM_cert_to_DER_cert((staging / "lxd-admin.crt").read_text())
+        local_lxd_request("/1.0/certificates", {
+            "name": "microcloud-bootstrap-broker", "type": "client", "restricted": False,
+            "certificate": base64.b64encode(client_certificate).decode("ascii"),
+        })
+        staging.rename(credentials)
+    print(f"Created LXD broker credentials in {credentials}.")
+
+
 def github_api(endpoint):
     result = subprocess.run(["gh", "api", "--hostname", "github.com", endpoint],
                             capture_output=True, text=True, timeout=30)
@@ -335,7 +394,21 @@ def github_api(endpoint):
     return json.loads(result.stdout)
 
 
-def generate_broker_config(path, source):
+def lxd_certificate_name(certificate, address):
+    names = subprocess.check_output(
+        ["openssl", "x509", "-in", str(certificate), "-noout", "-ext", "subjectAltName"], text=True,
+    )
+    dns_names = set(re.findall(r"DNS:([^,\s*]+)(?=,|\s|$)", names))
+    if len(dns_names) == 1:
+        return dns_names.pop()
+    ip_addresses = re.findall(r"IP Address:([^,\s]+)", names)
+    if address in ip_addresses:
+        return address
+    raise ValueError(f"Cannot choose a unique TLS name from {certificate}. "
+                     "Use a reviewed broker policy with a name from the certificate.")
+
+
+def generate_broker_config(path, source, lxd_address=None):
     if not shutil.which("gh"):
         raise ValueError("The host needs an authenticated GitHub CLI to generate the broker policy.")
     sample = HERE.parent / "microcloud-bootstrap" / "broker-config.example.json"
@@ -347,14 +420,18 @@ def generate_broker_config(path, source):
     if (str(identity["id"]) != "1484146204" or str(identity["owner"]["id"]) != enrollment["owner_id"] or
             identity["visibility"] != "private"):
         raise ValueError("GitHub repository identity or visibility differs from the sample policy.")
-    tag_object = github_api(f"{endpoint}/git/ref/tags/{tag_name}")["object"]
+    github_api(f"{endpoint}/git/ref/tags/{tag_name}")
     tag_commit = github_api(f"{endpoint}/commits/{tag_name}")["sha"]
     if github_api(f"{endpoint}/contents/{reusable_path}?ref={tag_commit}").get("type") != "file":
         raise ValueError("The tagged LXD workflow is missing.")
-    enrollment["reusable_sha"] = tag_object["sha"]
+    enrollment["reusable_sha"] = tag_commit
     config["source_installation"] = source
-    config["direct_lxd"]["address"] = input("LXD address reachable from the management VM: ").strip()
-    config["direct_lxd"]["server_name"] = input("Name on the LXD server certificate: ").strip()
+    config["direct_lxd"]["address"] = (
+        str(lxd_address) if lxd_address is not None else input("LXD address reachable from the management VM: ").strip()
+    )
+    config["direct_lxd"]["server_name"] = lxd_certificate_name(
+        path.parent / "lxd" / "lxd-server.crt", config["direct_lxd"]["address"],
+    )
     validate_broker_config(config)
     print(f"Verified private platform repository {repo} ({identity['id']}).")
     print(f"Reusable tag {tag_name} resolves to commit {tag_commit}.")
@@ -418,7 +495,7 @@ def reviewed_broker_config(path):
 
 
 @contextmanager
-def broker_setup_inputs(enabled):
+def broker_setup_inputs(enabled, lxd_address=None):
     if not enabled:
         yield {}
         return
@@ -426,20 +503,27 @@ def broker_setup_inputs(enabled):
         raise ValueError("The host needs the Doppler CLI and access to mc-creds/stg.")
     default = Path.home() / ".config" / "microcloud-bootstrap" / "config.json"
     path = Path(input(f"Reviewed broker JSON configuration [{default}]: ").strip() or default).expanduser().resolve()
+    credentials = path.parent / "lxd"
+    required = ("lxd-admin.crt", "lxd-admin.key", "lxd-server.crt", "lxd-session.key")
+    if not credentials.exists():
+        answer = input("Create broker credentials and grant the broker admin access to local LXD? [y/N]: ")
+        if answer.strip().lower() in {"y", "yes"}:
+            prepare_local_broker_credentials(credentials)
+    if any(not (credentials / name).is_file() for name in required):
+        raise ValueError(f"Direct LXD requires the platform credentials in {credentials}.")
+    if (credentials / "lxd-session.key").stat().st_size != 32:
+        raise ValueError("The LXD session signing key must be 32 bytes.")
     app_id = doppler_secret("MICROCLOUD_SOURCE_READ_APP_ID")
     if not re.fullmatch(r"[1-9][0-9]*", app_id):
         raise ValueError("The Source Read App ID in Doppler must be numeric.")
     source = {"app_id": app_id, "key_path": "/run/credentials/microcloud-bootstrap.service/source-read-app.pem"}
     if not path.is_file():
-        generate_broker_config(path, source)
+        generate_broker_config(path, source, lxd_address)
     config = reviewed_broker_config(path)
+    if lxd_address is not None and config["direct_lxd"]["address"] != str(lxd_address):
+        raise ValueError(f"Reviewed broker policy {path} uses a different LXD address. "
+                         f"Review the policy against the saved platform address {lxd_address}.")
     config["source_installation"] = source
-    credentials = path.parent / "lxd"
-    required = ("lxd-admin.crt", "lxd-admin.key", "lxd-server.crt", "lxd-session.key")
-    if any(not (credentials / name).is_file() for name in required):
-        raise ValueError(f"Direct LXD requires the platform credentials in {credentials}.")
-    if (credentials / "lxd-session.key").stat().st_size != 32:
-        raise ValueError("The LXD session signing key must be 32 bytes.")
 
     with tempfile.TemporaryDirectory(prefix="mc-broker-") as directory:
         destination = Path(directory) / "config.json"

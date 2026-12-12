@@ -110,6 +110,8 @@
           #cloud-config
           hostname: microcloud-management
           ssh_pwauth: false
+          ssh_deletekeys: true
+          ssh_genkeytypes: [ed25519, ecdsa, rsa]
           disable_root: true
           users:
             - name: platform-admin
@@ -224,3 +226,12 @@
           - --noautoconsole
           - --autostart
       when: "'microcloud-management' not in management_domains.stdout_lines"
+    - name: Check the management VM power state
+      ansible.builtin.command: virsh -c qemu:///system domstate microcloud-management
+      environment:
+        LC_ALL: C
+      register: management_domain_state
+      changed_when: false
+    - name: Start an existing shut-off management VM
+      ansible.builtin.command: virsh -c qemu:///system start microcloud-management
+      when: management_domain_state.stdout | trim == 'shut off'

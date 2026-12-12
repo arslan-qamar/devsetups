@@ -100,13 +100,23 @@ the management VM, its bridge, firewall policy or Wi-Fi-specific routing.
 The wizard writes [microcloud.vars.yml](microcloud.vars.yml) for platform mode
 or `microcloud.join.vars.yml` for joining mode automatically and
 keeps a timestamped copy before replacing an existing file. These vars contain
-no credentials. After the confirmed disk/network preparation, choose to finish
-without running the playbook, run read-only preflight, preview or apply bootstrap.
-After a successful platform bootstrap, the wizard offers to provision the
-management VM. For an already prepared host, choose **Reuse it** and then
-**Provision management VM**. Both paths ask you to confirm the host routing and
-firewall changes and offer to generate a management vars file or use an existing
-one. Choose **Generate management VM settings** to save the file without
+no credentials. On a fresh platform, the wizard shows the host settings and
+stage plan before asking to apply disk and network changes and continue. It
+then installs missing component snaps, offers management VM provisioning, and
+offers cluster initialization before broker setup. If you skip VM provisioning,
+the wizard still offers cluster initialization.
+
+On subsequent runs, select **Continue setup** to inspect the local stages and
+resume from the installed snaps, running management VM, or initialized cluster.
+**Preview setup** shows the same stage status. For a preview that bypasses
+prerequisite installation and the interactive wizard entirely, run
+`bash host/bootstrap-microcloud.sh --plan` from the repository root. It uses the
+saved settings path, or the file supplied with `--output`. A joining node still
+offers its separate finish, preflight, preview, and apply actions.
+
+Management VM provisioning asks you to confirm the host routing and firewall
+changes and offers to generate a management vars file or use an existing one.
+Choose **Generate management VM settings** to save the file without
 provisioning. The generator asks for a dedicated Ed25519 public key file and
 offers to generate a key pair if it is missing. If the private key already
 exists, it offers to recover the public key from it. It uses the saved
@@ -114,7 +124,8 @@ MicroCloud network settings as editable defaults.
 The [standalone provisioning playbook](microcloud-management/provision.yml)
 is still available.
 Sudo authentication happens in your terminal when needed.
-Existing files can also be reused without repeating disk preparation.
+**Continue setup** reuses the existing file without repeating disk preparation.
+Use **Configure again** to review and replace those saved settings.
 
 Other options:
 
@@ -209,7 +220,7 @@ Other installation failures stop immediately. If seeding times out, inspect
 the reported issue. Check-mode previews skip the wait. The seed timeout can be
 overridden with `microcloud_snap_seed_timeout` in host inputs.
 
-## Initialization is a separate operator stage
+## Cluster initialization
 
 ### Joining node
 
@@ -235,29 +246,61 @@ the joining node. Local storage remains per-member and is not replicated.
 
 ### Platform initialization
 
-Do not initialize until the local managed-bridge topology and host firewall have
-been reviewed. Bootstrap installs software; it does not configure a public API
-listener, prepare/wipe disks, create a workload network or run `microcloud init`.
+Run the platform bootstrap from the physical console. When the wizard asks to
+initialize MicroCloud, review the local managed-bridge topology and host firewall.
+After confirmation, the wizard rechecks the selected raw disk and opens
+`microcloud init` in the same terminal. It skips this stage if local LXD is
+already clustered.
 
-From the physical console, after reviewing the remaining gates:
-
-```shell
-sudo microcloud init
-```
-
-Choose one member, the fixed Ethernet member address, and exactly the approved
-980 PRO stable disk ID for local storage. Skip distributed Ceph/OVN. Verify the
-exact prompts against the installed release. Do not use wildcard disk filters
-or reinitialize a retained pool. Keep inbound API traffic blocked except for the
-reviewed administration paths; inspect listeners/firewall immediately afterward.
+In the MicroCloud prompts, select one member, the displayed member address, and
+the displayed stable disk ID for local storage. Skip distributed Ceph/OVN. Use
+the exact disk ID when filtering disks. Keep inbound API traffic limited to the
+reviewed administration paths and inspect listeners and firewall rules afterward.
 
 Verify cluster membership, pools and networks using `microcloud cluster list`,
 `lxc cluster list`, `lxc storage list` and `lxc network list`; check both existing
-libvirt VMs' networking. Platform resource policy, the independent management VM,
-its restricted credentials and Wi-Fi-only internet routing remain subsequent
-stages in the [implementation plan](../docs/plans/2026-12-03-microcloud-platform-implementation-plan.md).
+libvirt VMs' networking. Broker setup also requires separately prepared LXD
+credentials. See the [broker setup guide](microcloud-bootstrap/broker.md).
 
 ## Recovery and fresh reinstalls
+
+### Uninstall a single-member deployment
+
+Run the uninstall script from the same account that ran bootstrap. Start with
+the read-only plan:
+
+```shell
+bash host/uninstall-microcloud.sh
+```
+
+To preview and then remove the deployment including its dedicated ZFS pool:
+
+```shell
+sudo bash host/uninstall-microcloud.sh --destroy-storage
+sudo bash host/uninstall-microcloud.sh --apply --destroy-storage
+```
+
+The apply command asks you to type `UNINSTALL <hostname>`. It purges the
+MicroCloud and LXD snaps, removes the dedicated management VM and network,
+cleans up their host routing and firewall rules, and removes the broker's local
+certificate and signing files. After VM teardown, it removes the saved SSH host
+entry for `172.28.240.2` and the dedicated `~/.ssh/microcloud-management`
+login key pair. Bootstrap offers to generate a replacement login key and
+updates the saved management VM settings with the new public key. A new
+management VM generates fresh SSH host keys on its first boot.
+Omit `--destroy-storage` to keep the ZFS pool.
+That flag requires `zfsutils-linux`. It checks the saved whole-disk ID and,
+if the pool exists, verifies that the pool has exactly one device on that disk.
+It then clears the ZFS signatures and GPT from the dedicated disk, including
+when an earlier uninstall already destroyed the pool and left its partitions.
+The script refuses disks with unexpected partitions, mounts or VM attachments.
+
+The script keeps the saved bootstrap settings and backups, physical NIC
+configuration, shared host packages, reviewed broker policy,
+and Cloudflare resources. It removes the bootstrap-owned persistent module
+settings. Existing runtime sysctl values are left in place because they may be
+shared with other services. Multi-member clusters require a cluster
+decommissioning procedure.
 
 If initialization fails after peers join, inspect both `microcloud cluster list`
 and `lxc cluster list` before retrying anything. They may already be clustered,

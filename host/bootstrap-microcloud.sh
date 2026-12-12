@@ -10,7 +10,7 @@ node_role=platform
 wizard_args=()
 while (( $# )); do
   case "$1" in
-    --list|--help|-h) read_only=true; wizard_args+=("$1"); shift ;;
+    --list|--plan|--help|-h) read_only=true; wizard_args+=("$1"); shift ;;
     --dependencies-only) dependencies_only=true; shift ;;
     --erase-existing-storage) wizard_args+=("$1"); shift ;;
     --role)
