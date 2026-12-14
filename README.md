@@ -101,15 +101,20 @@ vagrant provision --provision-with setup_git_signing
 
 Verify the first host key prompt against
 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` in the guest console.
-The check lists SSH identities and creates and verifies an empty signed commit
-in a temporary guest repository. Approve GPG pinentry on the host if prompted.
+The check lists SSH identities and verifies an empty signed commit in a
+temporary guest repository. It requires `[ultimate]` trust for this check only.
+Approve GPG pinentry on the host if prompted.
 In the guest desktop, test repository access with
 `git -C ~/interactivebrokers2 ls-remote origin HEAD`.
 
 - **SSH** uses native agent forwarding. The guest selects the forwarded socket
   for GitHub via `IdentityAgent`. A desktop `ssh-add -l` can show a different
   agent. Vagrant keeps its own session forwarding for provisioning.
-- **OpenPGP** imports only the public certificate at registration. A separate
+- **OpenPGP** checks that the exported public certificate's primary fingerprint
+  matches the host signing key before importing it. Registration grants that
+  key ultimate trust only in the guest's dedicated Git keyring. On rotation,
+  registration clears the previous key's managed trust and keeps its public
+  certificate for verifying earlier signatures. A separate
   tunnel connects a fixed guest socket to the host GPG agent's restricted extra
   socket. Provisioning enables `StreamLocalBindUnlink` for the guest's
   `ubuntu` SSH account to replace stale sockets. Git uses a separate keyring
