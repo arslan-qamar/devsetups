@@ -9,13 +9,11 @@ else
   [ -f ~/.ssh/id_ed25519 ] || (echo "ERROR: SSH key missing!" && exit 1)
 fi
 
-# GPG key
-gpg --list-secret-keys | grep sec || (echo "ERROR: No GPG key found!" && exit 1)
-
-# Git config
-git config --global --get user.name || (echo "ERROR: Git user.name not set!" && exit 1)
-git config --global --get user.email || (echo "ERROR: Git user.email not set!" && exit 1)
-git config --global --get user.signingkey || (echo "ERROR: Git signingkey not set!" && exit 1)
-git config --global --get gpg.program || (echo "ERROR: Git gpg.program not set!" && exit 1)
-
-echo "All basic validation checks passed."
+git config --global --get user.name
+git config --global --get user.email
+test "$(git config --global --get gpg.format)" = openpgp
+test -x "$(git config --global --get gpg.openpgp.program)"
+base="$HOME/.local/share/devsetups-agents"
+test -x "$base/connect-ssh"
+test -x "$base/import-signing-key"
+echo "Guest configuration validated. Run vm-agents.sh check on the host after registration."

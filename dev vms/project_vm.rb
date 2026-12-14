@@ -1,5 +1,27 @@
+require 'shellwords'
+
 module ProjectVM
   DEFAULT_TOOLS = %w[deps doppler helm argocd kubectl python docker githubcli zsh vscode dotnet rider microk8s].freeze
+
+  def self.agent_triggers(config, root, profile)
+    script = File.join(root, 'host', 'vm-agents.sh')
+    # All three commands can provision a new guest. Registration is per UUID.
+    config.trigger.after :up, :reload, :provision do |trigger|
+      trigger.info = 'Registering desktop agents if needed'
+      trigger.on_error = :continue
+      trigger.run = { inline: Shellwords.join(['/bin/bash', script, 'ensure', profile]) }
+    end
+
+    # Save the UUID while Vagrant still has it. A cancelled destroy keeps its ID.
+    id = File.join(profile, '.vagrant/machines/vm/libvirt/id')
+    return unless File.file?(id)
+
+    uuid = File.read(id).strip
+    config.trigger.after :destroy do |trigger|
+      trigger.info = 'Cleaning up desktop agent forwarding for destroyed VM'
+      trigger.run = { inline: Shellwords.join(['/bin/bash', script, 'cleanup', profile, uuid]) }
+    end
+  end
 
   def self.provision(config, repository: nil, tools: DEFAULT_TOOLS, git_signing:)
     root = File.expand_path('..', __dir__)
@@ -25,11 +47,11 @@ module ProjectVM
     end
 
     if git_signing
+      agent_triggers(config, root, Dir.pwd)
       config.vm.provision 'setup_git_signing', type: 'shell', privileged: false,
         env: {
           'GIT_NAME' => ENV['GIT_NAME'],
-          'GIT_EMAIL' => ENV['GIT_EMAIL'],
-          'DOPPLER_SERVICE_TOKEN_GIT' => ENV['DOPPLER_SERVICE_TOKEN_GIT']
+          'GIT_EMAIL' => ENV['GIT_EMAIL']
         },
         path: File.join(__dir__, 'setup_git_gpg_signing.sh')
       config.vm.provision 'validate_setup', type: 'shell', privileged: false,

@@ -23,7 +23,7 @@ vagrant up
 ### Automated Tooling Setup
 The main VM and both replicas use the same IBKR profile. Vagrant uploads the local `main.yml` and `roles/` and installs the selected tools in one Ansible run. To apply local role changes to an existing VM, run `vagrant provision` from its directory.
 
-Load a GitHub-authorized key into the host SSH agent before provisioning. The guest uses the forwarded agent to clone `interactivebrokers2`. Git signing uses `GIT_NAME`, `GIT_EMAIL`, and `DOPPLER_SERVICE_TOKEN_GIT`. The project's `setup.sh` receives the IBKR paper, live, test, and service-account Doppler tokens configured by the profile.
+Load a GitHub-authorized key into the host SSH agent before provisioning. The guest uses the forwarded agent to clone `interactivebrokers2`. Set `GIT_NAME` and `GIT_EMAIL`, then verify the first SSH host key prompt when [desktop SSH and OpenPGP signing](../../README.md#desktop-ssh-and-openpgp-signing) starts automatically. The project's `setup.sh` receives the IBKR paper, live, test, and service-account Doppler tokens configured by the profile.
 
 The project bootstrap uses a GitHub App for Argo CD repository access. Install the App on `interactivebrokers2` with read-only Contents access and add `ARGOCD_GITHUB_APP_ID`, `ARGOCD_GITHUB_APP_INSTALLATION_ID`, and `ARGOCD_GITHUB_APP_PRIVATE_KEY` to Doppler's `ibkr-trading-bot/live` config. The guest checkout and Argo CD authenticate independently.
 

@@ -1,0 +1,14 @@
+[Unit]
+Description=Forward host agent to libvirt VM (%i)
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+ExecStart="%h/.local/libexec/devsetups-vm-agents" run %i
+Restart=always
+RestartSec=15s
+TimeoutStopSec=5s
+UMask=0077
+
+[Install]
+WantedBy=default.target

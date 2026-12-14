@@ -30,6 +30,15 @@
     deb: "{{ mongodb_compass_deb_path }}"
     state: present
     update_cache: true
+  # Local .deb installs invoke dpkg directly, outside apt's lock wait.
+  register: mongodb_compass_install
+  retries: 30
+  delay: 10
+  until: >-
+    mongodb_compass_install is succeeded or
+    ((mongodb_compass_install.stderr | default('')) ~ ' ' ~
+     (mongodb_compass_install.msg | default(''))) is not
+    search('dpkg (frontend|database) lock was locked|Could not get lock /var/lib/dpkg/lock')
   when: state == 'present'
 
 - name: Remove MongoDB Compass package file after install

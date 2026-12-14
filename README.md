@@ -77,6 +77,64 @@ vagrant provision --provision-with prepare_provisioning_dir,upload_playbook,uplo
 
 Profiles with a project repository also provide `checkout_project`, which checks access to the remote and clones a missing checkout using the forwarded host SSH agent. Profiles with Git signing provide `setup_git_signing` and `validate_setup`. Pass any of these names to `--provision-with` to run that step individually. For project setup and validation on IBKR and its replicas, see the [IBKR README](dev%20vms/ibkr/README.md#rerun-ibkr-project-steps).
 
+### Desktop SSH and OpenPGP signing
+
+Profiles with Git signing register two independent systemd user services on the
+host. Each VM and replica gets its own pair. Vagrant registers them after the
+first successful setup and removes them on destroy. The services also handle
+boots from virt-manager while you are logged in.
+
+On the host, load the GitHub identity into your session agent (GCR on Ubuntu)
+and use the host Git setup to import your OpenPGP key from Doppler. Check that
+`ssh-add -l` lists your identity and `git config --global user.signingkey`
+selects one OpenPGP secret key. Review and reload `dev vms/.envrc` if direnv
+requests approval.
+
+For new VMs, run `vagrant up`. To update an existing VM, run the following
+from the repository root, adjusting the profile path as needed.
+
+```bash
+cd "dev vms/ibkr"
+vagrant provision --provision-with setup_git_signing
+../../host/vm-agents.sh check
+```
+
+Verify the first host key prompt against
+`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` in the guest console.
+The check lists SSH identities and creates and verifies an empty signed commit
+in a temporary guest repository. Approve GPG pinentry on the host if prompted.
+In the guest desktop, test repository access with
+`git -C ~/interactivebrokers2 ls-remote origin HEAD`.
+
+- **SSH** uses native agent forwarding. The guest selects the forwarded socket
+  for GitHub via `IdentityAgent`. A desktop `ssh-add -l` can show a different
+  agent. Vagrant keeps its own session forwarding for provisioning.
+- **OpenPGP** imports only the public certificate at registration. A separate
+  tunnel connects a fixed guest socket to the host GPG agent's restricted extra
+  socket. Provisioning enables `StreamLocalBindUnlink` for the guest's
+  `ubuntu` SSH account to replace stale sockets. Git uses a separate keyring
+  and requires a live tunnel to sign.
+- **Reconnects** use the VM UUID to look up the current DHCP lease. Services
+  wait for libvirt events while the VM is off and retry connection failures
+  after 15 seconds. A failed GPG registration leaves SSH enabled.
+
+From the profile directory, run `../../host/vm-agents.sh disable` to stop both
+desktop services across boots and reprovisioning. Run
+`../../host/vm-agents.sh enable` to resume, refresh the public certificate
+after key rotation, or update installed scripts. Disable before deleting a VM
+outside Vagrant. For logs, run the following in the profile directory.
+
+```bash
+uuid=$(cat .vagrant/machines/vm/libvirt/id)
+journalctl --user -u "devsetups-agents@ssh-$uuid" -u "devsetups-agents@gpg-$uuid"
+```
+
+Use only trusted guests. Processes with socket access can request authentication
+or signatures. The GitHub client setting does not restrict agent access.
+Reprovisioning leaves older private keys, `~/.gnupg/git-signing-passphrase`
+and `~/.local/bin/git-gpg-sign` untouched. After verifying backups and forwarding,
+retire those guest credentials separately or rebuild the VM.
+
 ## Running Ansible Playbook Against a VM
 To run the Ansible playbook directly against a VM (for example, to configure MicroK8s on a remote host), use:
 

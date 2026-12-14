@@ -55,8 +55,14 @@ fi
 chmod 600 "$KEY_PATH"
 chmod 644 "${KEY_PATH}.pub"
 
-# Start ssh-agent and add the key
-eval "$(ssh-agent -s)"
+# Use the same session agent as the desktop forwarding services.
+runtime=${XDG_RUNTIME_DIR:-/run/user/$UID}
+if [[ -S $runtime/gcr/ssh ]]; then
+  export SSH_AUTH_SOCK="$runtime/gcr/ssh"
+elif [[ ! -S ${SSH_AUTH_SOCK:-} ]]; then
+  systemctl --user enable --now ssh-agent.socket
+  export SSH_AUTH_SOCK="$runtime/openssh_agent"
+fi
 ssh-add "$KEY_PATH"
 echo "SSH key added to ssh-agent."
 
