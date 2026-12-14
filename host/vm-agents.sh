@@ -113,7 +113,7 @@ trap 'rm -rf "$tmp"' EXIT
 test "$(git config --global --get gpg.format)" = openpgp
 git init -q "$tmp"
 git -C "$tmp" commit -q --allow-empty -S -m 'Test OpenPGP signing'
-git -C "$tmp" verify-commit HEAD
+git -C "$tmp" -c gpg.minTrustLevel=ultimate verify-commit HEAD
 exit "$status"
 CHECK
 fi

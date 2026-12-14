@@ -35,7 +35,7 @@ setup
 grep -Fxq 'Match User ubuntu' "$HOME/sshd.conf"
 grep -Fxq '    StreamLocalBindUnlink yes' "$HOME/sshd.conf"
 base="$HOME/.local/share/devsetups-agents"
-for script in "$base/connect-ssh" "$base/import-key" "$HOME/.local/bin/devsetups-gpg"; do bash -n "$script"; done
+for script in "$base/connect-ssh" "$base/import-signing-key" "$HOME/.local/bin/devsetups-gpg"; do bash -n "$script"; done
 [[ $(grep -c '^Match ' "$HOME/.ssh/config") == 1 ]]
 [[ $(git config --global gpg.format) == openpgp ]]
 [[ $(git config --global gpg.program) == "$HOME/.local/bin/devsetups-gpg" ]]
@@ -55,6 +55,34 @@ ssh -T -G -F "$HOME/.ssh/config" github.com </dev/null > "$HOME/config"
 grep -q '^identityagent .*/devsetups-agents/ssh$' "$HOME/config"
 ssh -T -G -F "$HOME/.ssh/config" example.org </dev/null > "$HOME/config"
 if grep -q '^identityagent ' "$HOME/config"; then exit 1; fi
+
+# Exercise the actual GnuPG trust database using public Ubuntu archive keys.
+archive=/usr/share/keyrings/ubuntu-archive-keyring.gpg
+if [[ -r $archive ]]; then
+  export GNUPGHOME="$HOME/fixture"
+  mkdir -m 700 "$GNUPGHOME"
+  gpg --no-autostart --batch --import "$archive"
+  mapfile -t keys < <(gpg --no-autostart --batch --with-colons --list-keys |
+    awk -F: '$1=="pub" {primary=1} $1=="fpr" && primary {print $10; primary=0}')
+  first=${keys[0]}
+  second=${keys[1]}
+  gpg --no-autostart --batch --export "$first" > "$HOME/first"
+  gpg --no-autostart --batch --export "$second" > "$HOME/second"
+  import_key="$base/import-signing-key"
+  ownertrust() { "$HOME/.local/bin/devsetups-gpg" --batch --export-ownertrust | awk -F: '$2==6 {print $1}'; }
+  "$import_key" "$first" < "$HOME/first"
+  "$import_key" "$first" < "$HOME/first"
+  [[ $(ownertrust) == "$first" ]]
+  # A cached matching key must not mask a mismatched or multi-key payload.
+  if "$import_key" "$first" < "$HOME/second"; then exit 1; fi
+  if "$import_key" "$second" < "$archive"; then exit 1; fi
+  [[ $(ownertrust) == "$first" && $(git config --global user.signingkey) == "$first" ]]
+  "$import_key" "$second" < "$HOME/second"
+  [[ $(ownertrust) == "$second" && $(git config --global user.signingkey) == "$second" ]]
+  [[ -z $(gpg --no-autostart --batch --export-ownertrust | awk -F: '$2==6 {print $1}') ]]
+  git config --global --unset user.signingkey
+  unset GNUPGHOME
+fi
 
 export fingerprint=1234567890ABCDEF1234567890ABCDEF12345678
 uuid=11111111-1111-1111-1111-111111111111
@@ -88,14 +116,19 @@ case "${0##*/}" in
       *--list-secret-keys*) printf 'sec:::::::::\nfpr:::::::::%s:\n' "$fingerprint" ;;
       "--batch --export $fingerprint") echo public ;;
       '--no-autostart --batch --import') [[ $(cat) == public ]]; echo imported >> "$HOME/imports" ;;
-      "--no-autostart --batch --list-keys $fingerprint") exit 0 ;;
+      '--no-autostart --batch --with-colons --show-keys')
+        [[ $(cat) == public ]]
+        printf 'pub:::::::::\nfpr:::::::::%s:\nsub:::::::::\nfpr:::::::::ABCD:\n' "$fingerprint" ;;
+      "--no-autostart --batch --quick-set-ownertrust $fingerprint ultimate") exit 0 ;;
+      '--no-autostart --batch --quick-set-ownertrust '*" undefined") exit 0 ;;
+      '--no-autostart --batch --check-trustdb') exit 0 ;;
       *) exit 1 ;;
     esac ;;
   ssh)
     case " $* " in
       *' -A '*) [[ $SSH_AUTH_SOCK == "$XDG_RUNTIME_DIR/gcr/ssh" ]]; echo "$*" >> "$HOME/ssh-log" ;;
       *' -R '*) echo "$*" >> "$HOME/gpg-log" ;;
-      *"/import-key $fingerprint "*) "$HOME/.local/share/devsetups-agents/import-key" "$fingerprint" ;;
+      *"/import-signing-key $fingerprint "*) "$HOME/.local/share/devsetups-agents/import-signing-key" "$fingerprint" ;;
       *'test -x '*) exit 0 ;;
       *) exit 1 ;;
     esac ;;
@@ -120,7 +153,9 @@ if bash "$profile/up"; then exit 1; fi
 grep -Fq "restart devsetups-agents@ssh-$uuid.service" "$HOME/systemctl-log"
 [[ ! -f $state/registered ]]
 git config --global user.signingkey "$fingerprint"
+touch "$state/registered" # Upgrade a VM with the old, empty marker.
 for action in provision reload up; do bash "$profile/$action"; done
+[[ $(cat "$state/registered") == "$fingerprint" ]]
 [[ $(grep -c "restart devsetups-agents@gpg-$uuid.service" "$HOME/systemctl-log") == 1 ]]
 [[ $(readlink "$base/gnupg/S.gpg-agent") == "$base/gpg" ]]
 bash 'dev vms/provision_validate_setup.sh' --forwarded-agent
