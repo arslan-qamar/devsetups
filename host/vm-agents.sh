@@ -29,9 +29,12 @@ legacy_unit="devsetups-agents@$uuid.service"
 base=/home/ubuntu/.local/share/devsetups-agents
 
 # Only register once. Subsequent boots (including virt-manager) belong to systemd.
+registration_attempts=1
 if [[ $action == ensure ]]; then
   # Older registrations had an empty marker and still need the trust setup.
   [[ ! -f $state/disabled && ! -s $state/registered ]] || exit 0
+  # SPICE may have just restarted the VM. A DHCP lease can outlive the reboot.
+  registration_attempts=30
   action=enable
 fi
 if [[ $action == disable || $action == cleanup ]]; then
@@ -119,8 +122,12 @@ CHECK
 fi
 
 echo 'Compare the fingerprint with ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub in the VM console.'
-ssh "${opts[@]}" -o StrictHostKeyChecking=ask "$target" "test -x $base/connect-ssh && test -x $base/import-signing-key" ||
-  die 'Check host identity and run vagrant provision --provision-with setup_git_signing first.'
+ssh "${opts[@]}" -o ConnectionAttempts="$registration_attempts" -o StrictHostKeyChecking=ask \
+  "$target" "test -x $base/connect-ssh && test -x $base/import-signing-key" ||
+  case $? in
+    1) die 'Missing guest helpers. Run vagrant provision --provision-with setup_git_signing first.' ;;
+    *) die "SSH registration check failed for $target. See SSH output above." ;;
+  esac
 if [[ -f $state/agent ]]; then
   systemctl --user disable --now "$legacy_unit"
   rm -f "$state/agent"
