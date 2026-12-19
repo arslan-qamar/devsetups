@@ -73,7 +73,7 @@ the disk is unmounted and has no partitions; preflight performs those checks.
 Run the bootstrap from a terminal as the account you want to configure. It installs Git and Ansible, then applies the selected roles. Tasks that need root request it through Ansible's `become` setting.
 
 ```shell
-wget --header="Cache-Control: no-cache" -qO- "https://raw.githubusercontent.com/arslan-qamar/devsetups/refs/heads/main/bootstrap.sh?ts=$(date +%s)" | ANSIBLE_BECOME_EXE=/usr/bin/sudo.ws ANSIBLE_BECOME_ASK_PASS=true bash -s "main.yml" "localhost," "local" "install" "deps,zsh,doppler,githubcli,python,vscode,zsh,cloudflare" "true"
+wget --header="Cache-Control: no-cache" -qO- "https://raw.githubusercontent.com/arslan-qamar/devsetups/refs/heads/main/bootstrap.sh?ts=$(date +%s)" | ANSIBLE_BECOME_EXE=/usr/bin/sudo.ws ANSIBLE_BECOME_ASK_PASS=true bash -s "main.yml" "localhost," "local" "install" "deps,zsh,doppler,githubcli,python,vscode,zsh,nodejs,cloudflare,virtviewer,packer,vagrant" "true"
 
 ```
 

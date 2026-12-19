@@ -1,0 +1,16 @@
+- name: Refresh apt package index
+  command: apt-get update
+  register: virtviewer_apt_update
+  changed_when: false
+  retries: 5
+  delay: 6
+  until: virtviewer_apt_update.rc == 0
+  become: yes
+  when: state == 'present'
+
+- name: "{{ 'Remove' if state == 'absent' else 'Install' }} virt-viewer"
+  apt:
+    name: virt-viewer
+    state: "{{ state }}"
+    force_apt_get: yes
+  become: yes

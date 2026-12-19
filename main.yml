@@ -49,6 +49,9 @@
 
     - role: virtmanager
       tags: virtmanager
+
+    - role: virtviewer
+      tags: virtviewer
     
     - role: vagrant
       tags: vagrant  

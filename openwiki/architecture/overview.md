@@ -48,7 +48,7 @@ flowchart TD
 | --- | --- | --- |
 | Foundation and languages | `deps`, `nodejs`, `go`, `python`, `dotnet`, `ruby`, `zsh` | Base packages and language/runtime tooling. |
 | Developer applications | `devbox`, `githubcli`, `vscode`, `postman`, `mongodb_compass`, `rider` | Interactive developer tools and IDEs. |
-| Containers and virtualization | `docker`, `qemu`, `kvm`, `libvirt`, `virtmanager`, `vagrant`, `packer`, `bridge` | Required stack for local libvirt VMs; `bridge` modifies host NetworkManager configuration. |
+| Containers and virtualization | `docker`, `qemu`, `kvm`, `libvirt`, `virtmanager`, `virtviewer`, `vagrant`, `packer`, `bridge` | Required stack for local libvirt VMs; `bridge` modifies host NetworkManager configuration. |
 | Data and platform | `postgres`, `helm`, `kubectl`, `argocd`, `microk8s` | Local database and Kubernetes-oriented tooling. |
 | Secret/config tooling | `hcp`, `doppler` | Used by host and some profile flows; repository docs refer to configuration variables without recording secret values. |
 

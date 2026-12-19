@@ -24,7 +24,7 @@ tags: [reference, navigation, ansible, vagrant, libvirt]
 | --- | --- |
 | Foundation/languages | `deps`, `nodejs`, `go`, `python`, `dotnet`, `ruby`, `zsh` |
 | Developer applications | `devbox`, `githubcli`, `vscode`, `postman`, `mongodb_compass`, `rider` |
-| Virtualization/containers | `docker`, `qemu`, `kvm`, `libvirt`, `virtmanager`, `vagrant`, `packer`, `bridge` |
+| Virtualization/containers | `docker`, `qemu`, `kvm`, `libvirt`, `virtmanager`, `virtviewer`, `vagrant`, `packer`, `bridge` |
 | Data/platform | `postgres`, `helm`, `kubectl`, `argocd`, `microk8s` |
 | Configuration/secret tools | `hcp`, `doppler` |
 
