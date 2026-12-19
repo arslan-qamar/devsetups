@@ -58,6 +58,11 @@ bootstrap_host_dependencies() {
 
   if [[ -n $tags ]]; then
     echo "[+] Installing host dependencies using existing roles ($profile)..."
+    # Use classic sudo for Ansible when sudo-rs is the system default.
+    if [[ $profile == image && /usr/bin/sudo -ef /usr/bin/sudo-rs &&
+          -x /usr/bin/sudo.ws && -z ${ANSIBLE_BECOME_EXE:-} && -z ${ANSIBLE_SUDO_EXE:-} ]]; then
+      local -x ANSIBLE_BECOME_EXE=/usr/bin/sudo.ws
+    fi
     run_as_vagrant_user ansible-playbook "$DEVSETUPS_VIRTUALIZATION_REPO_ROOT/main.yml" \
       -i localhost, --connection=local --extra-vars state=present --tags "$tags" --ask-become-pass
   fi

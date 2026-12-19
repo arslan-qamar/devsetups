@@ -69,7 +69,9 @@ if virtualization_groups_need_refresh; then echo refresh; else echo unchanged; f
 set -euo pipefail
 source "$TEST_LIBRARY"
 run_as_vagrant_user() { "$@"; }
-ansible-playbook() { printf 'ansible: %s\n' "$*" >> "$TEST_LOG"; }
+ansible-playbook() {
+  printf 'ansible: %s\nbecome: %s\n' "$*" "${ANSIBLE_BECOME_EXE:-}" >> "$TEST_LOG"
+}
 sudo() { printf 'sudo: %s\n' "$*" >> "$TEST_LOG"; }
 vagrant() {
   if [[ $* == 'plugin list' ]]; then
@@ -105,6 +107,15 @@ bootstrap_host_dependencies "$TEST_PROFILE"
         log = self.run_profile('image')
         self.assertIn('--tags deps,virtmanager,kvm,libvirt,qemu,packer,vagrant,vm_shared_folder', log)
         self.assertNotIn('microcloud-dependencies.yml', log)
+        self.assertIn('--ask-become-pass', log)
+        self.assertNotIn('sudo: -v', log)
+        expected = os.getenv('ANSIBLE_BECOME_EXE', '')
+        if (not expected and not os.getenv('ANSIBLE_SUDO_EXE')
+                and Path('/usr/bin/sudo-rs').exists()
+                and Path('/usr/bin/sudo').samefile('/usr/bin/sudo-rs')
+                and os.access('/usr/bin/sudo.ws', os.X_OK)):
+            expected = '/usr/bin/sudo.ws'
+        self.assertIn(f'become: {expected}\n', log)
 
     def test_missing_ansible_is_installed_before_using_roles(self):
         log = self.run_profile('microcloud', missing_ansible=True)
